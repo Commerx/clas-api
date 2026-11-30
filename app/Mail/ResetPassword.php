@@ -10,12 +10,22 @@ use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Queue\SerializesModels;
 
 /**
- * The password reset link, served by the Yii application.
+ * The password reset code, typed into the app.
  *
- * Ported from views/mail/recovery.php. The code expires after
- * config('clas.recover_within') seconds, which the message now states — the
- * old one did not, so a user coming back to an old mail got an error page
- * with no explanation.
+ * Ported from views/mail/recovery.php, which carried a link to a page on the
+ * Yii application. That application is being retired, so the mail carries a
+ * code and the app finishes the reset against
+ * POST /v1/security/reset-password.
+ *
+ * A code rather than a link to a page on this API deliberately: a reset form
+ * on the web would need a host that outlives the old site, and the only
+ * candidate is a brochure site built outside this codebase. Making the only
+ * route to recovering an account depend on that is worse than asking someone
+ * to type six digits.
+ *
+ * The code expires after config('clas.recover_within') seconds, which the
+ * message states — the old one did not, so a user coming back to an old mail
+ * got an error page with no explanation.
  */
 class ResetPassword extends Mailable
 {
@@ -23,7 +33,7 @@ class ResetPassword extends Mailable
 
     public function __construct(
         public string $name,
-        public string $url,
+        public string $code,
         public int $hours,
     ) {}
 

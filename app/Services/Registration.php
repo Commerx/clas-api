@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Mail\ConfirmEmail;
 use App\Models\Profile;
-use App\Models\Token;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
@@ -118,15 +117,21 @@ class Registration
      */
     public function sendConfirmation(User $user): bool
     {
-        $token = Token::issue((int) $user->id, Token::TYPE_CONFIRMATION);
+        $codes = app(AuthCodes::class);
+        $code = $codes->issue((int) $user->id, AuthCodes::EMAIL_CONFIRMATION);
 
         try {
             Mail::to($user->email)->send(new ConfirmEmail(
                 name: (string) ($user->profile?->name ?: $user->username),
-                url: $token->url(),
+                code: $code,
+                hours: (int) round(((int) config('clas.confirm_within')) / 3600),
             ));
         } catch (\Throwable $e) {
             report($e);
+
+            // The code reached nobody, so it is cleared rather than left to
+            // occupy the one slot this user has for a confirmation code.
+            $codes->forget((int) $user->id, AuthCodes::EMAIL_CONFIRMATION);
 
             return false;
         }

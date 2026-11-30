@@ -102,6 +102,20 @@ port:
   Now an allowlist of 50 fields.
 - **save-notification-settings defaulted every absent switch to Yes**, so
   changing one turned the other three back on. Each is independent now.
+- **Password reset and email confirmation are finished in the app**, not on
+  the old website. This API was issuing codes into the shared `token` table
+  and emailing a link to a page of the Yii application; nothing here consumed
+  them, so both flows would have stopped the day that site was retired —
+  confirmation most seriously, because login refuses an unconfirmed account
+  once its guest period ends, so a new signup would have become an account
+  nobody could enter. `POST /v1/security/reset-password` and
+  `POST /v1/user/confirm-email` take a six-digit code from
+  `clas_api.auth_codes`: single-use, keyed-hash at rest, five wrong guesses
+  and it dies. Deliberately not in the shared `token` table — that table is
+  matched on (user_id, code) and caps nothing, so a code short enough to type
+  would also have been a brute-forceable reset on the old site. A reset also
+  rotates `auth_key`, signing every device out, since a reset is what someone
+  does when they fear another person has their account.
 - **`blocked_at = 0` now reads as *not* blocked**, matching the old
   application rather than the column's type. Dektrium's User model asks
   `$this->blocked_at != null` — a loose comparison, so 0 means nothing there,
@@ -350,14 +364,19 @@ an object store with a new base URL the app is told about, or serving photos
 from this application. The path is `clas.uploads.photos_path`, so moving it is
 one environment change.
 
-**Manager invitations to people with no account.** The invitation is answered
-in the web application, which requires the invited person to be signed in as
-the account the invitation names. That account is resolved when the
-invitation is sent, so an invitation to an address with no account yet can
-never be answered, even after they sign up. 4 of the 7 pending invitations are
-in that state. Closing it needs an acceptance endpoint in this API that
-resolves the account at acceptance time instead — about 4h, and it needs the
-app to handle the link.
+**Manager invitations to people with no account — DONE 2026-11-30.** The
+invitation used to be answered in the web application, which required the
+invited person to be signed in as the account the invitation named. That
+account is resolved when the invitation is *sent*, so an invitation to an
+address with no account was unanswerable even after they signed up: 4 of the
+6 pending invitations in production are in that state, holding `user_id = 0`
+rather than NULL, which is why neither a null check nor an id match finds
+them.
+
+`GET /v1/user/invitations` and `POST /v1/user/invitations/respond` close it by
+matching on the invited address as well as the id, and accepting claims the
+row. No emailed code: being signed in as the invited address is the whole
+authorisation, which is exactly what the old page checked.
 
 ### 7. Payments — Stripe, in two phases
 
@@ -732,7 +751,6 @@ was accepted on 2026-11-10 because large signs are rare — 1h
 Decide whether the signage order PDF has to come back; the admin notice is
 ported, the barcode attachment is not — 2h
 Decide where listing photos live once the API moves to its own subdomain — 4h
-Add a manager-acceptance endpoint so invitations to new accounts work — 4h
 ```
 
 ## Totals
@@ -746,8 +764,8 @@ Add a manager-acceptance endpoint so invitations to new accounts work — 4h
 | 5. Self-contained features | 0 |
 | 6. ManageListings | 0 |
 | 7. Payments | 0 |
-| Cross-cutting | 48 |
-| **Total** | **48** |
+| Cross-cutting | 44 |
+| **Total** | **44** |
 
 **Every endpoint is built.** Payments is 0: phase 1 is complete, the signage
 endpoints are ported and phase 2 is deferred. The deferred migration work is
@@ -760,7 +778,7 @@ decisions nobody has made yet.
 
 ## What is already done
 
-**102 endpoints.** Token middleware, all thirteen Listings endpoints, all
+**106 endpoints.** Token middleware, all thirteen Listings endpoints, all
 sixteen Requests endpoints, all ten Notifications endpoints, the fourteen in
 the user, settings and security group, the fifteen in hunters tags, chat and
 reference data, all twenty-two ManageListings endpoints including the four
@@ -768,6 +786,12 @@ that take payment, and the payment group: subscribe, apply-promocode, the
 three product subscriptions, the Stripe webhook, the card-on-file pair that
 migrates a subscriber off Moneris when they change their card, and the three
 that cancel, resume and report a subscription.
+
+The four most recent close the last dependencies on the old website's pages:
+reset-password and confirm-email take a code from the email instead of a
+link, and the invitations pair lets an invited manager answer in the app —
+which also makes answerable the invitations that were sent before the invited
+person had an account.
 
 Interactive documentation at `/docs` covers every one of them, with 291 tests
 and seven enforced rules that hold for endpoints nobody has written yet (see

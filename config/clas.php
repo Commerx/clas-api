@@ -26,9 +26,24 @@ return [
 
     'admin_email' => env('ADMIN_EMAIL', 'info@canadianlandaccess.com'),
 
-    /* How long a confirmation or recovery link stays usable, in seconds. */
+    /* How long a confirmation or recovery code stays usable, in seconds. */
     'confirm_within' => 86400,
     'recover_within' => 21600,
+
+    /*
+     * The codes the app asks people to type, for password reset and email
+     * confirmation. See App\Services\AuthCodes.
+     *
+     * Six digits is a million possibilities, which is only safe because of
+     * `max_attempts`: five wrong guesses and the code is dead and has to be
+     * requested again. Lengthening the code is the wrong lever if these ever
+     * feel too weak — raising the cost of a wrong guess is the right one,
+     * and a longer code mostly buys mistyping.
+     */
+    'auth_codes' => [
+        'length' => (int) env('AUTH_CODE_LENGTH', 6),
+        'max_attempts' => (int) env('AUTH_CODE_MAX_ATTEMPTS', 5),
+    ],
 
     /* An unconfirmed account keeps working for this long after signing up. */
     'guest_days' => 7,

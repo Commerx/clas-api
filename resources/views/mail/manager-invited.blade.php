@@ -1,6 +1,14 @@
 {{--
     An invitation to manage a listing.
-    Ported from views/mail/manager-invite.php.
+
+    Ported from views/mail/manager-invite.php, which offered Accept and
+    Decline buttons linking to the old web application. The invitation is
+    answered in the app now, so this message announces it rather than
+    carrying the means to act on it.
+
+    Nothing here is a credential, which is why there is no warning about
+    keeping it private: the invitation can only be answered by somebody
+    signed in as the invited address.
 --}}
 <x-mail.layout :subject="$subject">
 
@@ -11,20 +19,14 @@
     their property, <strong>{{ $listingName }}</strong>.
 </p>
 
-<p>Please accept or decline the invitation using one of the links below.</p>
-
 <p>
-    <a href="{{ $acceptUrl }}"
-       style="background-color:#28a745;padding:10px;border-radius:5px;font-size:16px;color:#ffffff;text-decoration:none;display:inline-block">Accept</a>
-    &nbsp;or&nbsp;
-    <a href="{{ $declineUrl }}"
-       style="background-color:#dc3545;padding:10px;border-radius:5px;font-size:16px;color:#ffffff;text-decoration:none;display:inline-block">Decline</a>
+    Open the CLAS app and sign in with this email address to accept or
+    decline it. The invitation is waiting on your account.
 </p>
 
 <p>
-    You will need to be signed in to the account this invitation was sent to.
-    If you do not have one yet, please create it with this email address
-    first.
+    If you do not have an account yet, create one with this email address and
+    the invitation will be there when you sign in.
 </p>
 
 </x-mail.layout>

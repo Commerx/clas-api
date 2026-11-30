@@ -937,13 +937,14 @@ class ManageListingsController extends Controller
      * the invitation's status, so anybody who had been invited — accepted or
      * not — could appoint further managers to a property that was not theirs.
      *
-     * The invitation is answered in the web application, which requires the
-     * invited person to be signed in as the account the invitation names. That
-     * account is resolved here, when the invitation is sent, so an invitation
-     * to an address with no account yet can never be accepted even after they
-     * sign up: 4 of the 7 pending invitations are in that state. Fixing it
-     * needs an acceptance endpoint of this API's own, which is noted in
-     * docs/build-order.md rather than guessed at here.
+     * The invitation is answered in the app, through user/invitations and
+     * user/invitations/respond. The `user_id` written below is still resolved
+     * at send time and is still 0 for somebody without an account — but it is
+     * no longer the only way the invitation can be found, because those
+     * endpoints match on the address as well. An invitation sent to an
+     * address that signs up later is simply waiting for them, which it was
+     * not while the old web application owned this: 4 of the 6 pending
+     * invitations in production are in that state.
      */
     public function addManager(Request $request): JsonResponse
     {
@@ -987,7 +988,6 @@ class ManageListingsController extends Controller
         ]);
 
         Mail::to($email)->send(new ManagerInvited(
-            managerId: $managerId,
             managerName: trim($request->input('first_name').' '.$request->input('last_name')),
             ownerName: $ownerName,
             listingName: (string) $listing->land_name,

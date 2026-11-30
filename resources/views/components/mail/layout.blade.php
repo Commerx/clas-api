@@ -6,13 +6,21 @@
     this API is indistinguishable from mail already in people's inboxes —
     recipients should not be able to tell which system sent them something.
 
-    **The images are served by the old application.** They live in its webroot
-    at /img/mailer/, and the absolute URLs below are built from
-    `clas.legacy_web_url`. That holds for as long as that application is up,
-    which covers the overlap — but the day it is retired, every one of these
-    turns into a broken image in mail already delivered. Moving them onto this
-    API's host, or a CDN, belongs with the sunset work, and it has to happen
-    before the old site goes dark rather than after.
+    **The images are served by the website, not by this API.** They live in
+    its webroot at /img/mailer/, and the absolute URLs below are built from
+    `clas.legacy_web_url`.
+
+    This is a deliberate decision to keep, not an oversight: the old site is
+    being replaced by a simpler one on the same domain, and the images go with
+    it. What that makes load-bearing is the *paths*. If the replacement does
+    not serve these five URLs unchanged, every one of these turns into a
+    broken image — and not only in new mail. Every CLAS email ever delivered
+    points at these same URLs, so the damage reaches backwards into people's
+    inboxes. docs/deploy-dev.md states them as a requirement on the new site.
+
+    Serving them from this API instead would remove the dependency rather than
+    move it, and remains the safer option if the new site's paths are ever
+    beyond our control.
 
     Inline styles and tables throughout: mail clients discard <style> blocks
     and ignore most modern layout, so nothing structural can live in CSS.

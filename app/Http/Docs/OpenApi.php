@@ -40,7 +40,10 @@ class OpenApi
             ],
             'security' => [['bearer' => []]],
             'tags' => [
-                ['name' => 'Security', 'description' => 'Authentication'],
+                ['name' => 'Security', 'description' => 'Signing in, and the password reset pair'],
+                ['name' => 'User', 'description' => 'The callers own account: profile, '
+                    .'confirmation, subscriptions, the card on file, and invitations to manage '
+                    .'somebody elses listing'],
                 ['name' => 'Listings', 'description' => 'Land listings, availability and daylight'],
                 ['name' => 'Requests', 'description' => 'Access requests and bookings'],
                 ['name' => 'Notifications', 'description' => 'User notifications'],
@@ -48,6 +51,9 @@ class OpenApi
                 ['name' => 'Chat', 'description' => 'Saved conversations with the in-app assistant'],
                 ['name' => 'Reference', 'description' => 'Management units, species, seasons and regulations'],
                 ['name' => 'Manage listings', 'description' => 'A listing from its owners side'],
+                ['name' => 'Payments', 'description' => 'Subscriptions, promo codes, the card on '
+                    .'file and the Stripe webhook. Cards are tokenised on the device: no endpoint '
+                    .'here accepts a card number'],
             ],
             'paths' => self::paths(),
         ];
@@ -84,6 +90,151 @@ The HTTP status carries the outcome as well as the body:
 | 403 | Authenticated but not permitted (unconfirmed or blocked account) |
 | 404 | No such record |
 | 422 | Request parameters failed validation; see `errors` |
+
+### How the flows fit together
+
+Most endpoints stand alone. These do not: they have an order, and some of them
+have prerequisites that fail with a 409 or 422 rather than a hint. Each
+sequence below is what the app should actually do.
+
+#### Signing in
+
+```
+POST /v1/security/login   { login, password, os, device_token }
+      -> data.token
+```
+
+Send `token` on everything else, as `Authorization: Bearer <token>`, a `token`
+form field, or `?token=`. All three work; the old API accepted only one per
+endpoint and which one varied.
+
+`token` is `user.auth_key` and there is **one per account**, shared with every
+other signed-in device and with the old API. Logging out does not invalidate
+it. Changing a password, resetting one, or deactivating does — so every device
+is signed out at once, which is intended.
+
+#### Creating an account
+
+```
+POST /v1/user/signup              -> data.token, data.confirmed = false
+      (a six-digit code is emailed)
+POST /v1/user/confirm-email       { email, code }
+```
+
+The token from signup works immediately: an unconfirmed account keeps working
+for a grace period, after which **login answers 403** and the account is
+unusable until confirmed. So confirmation is not optional, just deferred.
+
+`POST /v1/user/send-confirmation-code` issues a fresh code and invalidates the
+previous one. Codes last 24 hours and die after five wrong attempts.
+
+#### A forgotten password
+
+```
+POST /v1/security/forgot-password { email }            -> always 200
+      (a six-digit code is emailed)
+POST /v1/security/reset-password  { email, code, new_password }
+POST /v1/security/login                                 (the old token is dead)
+```
+
+forgot-password answers 200 whether or not the address has an account, and
+reset-password answers 422 identically for a wrong code, an expired code and
+an unknown address. Neither can be used to discover which addresses are
+registered, so the app cannot report "no such account" at either step.
+
+**Reset rotates the token.** Finish by signing in again; do not expect the
+token held before the reset to keep working.
+
+#### Taking out a subscription
+
+```
+POST /v1/user/apply-promocode  { promo_code, subscription_type }  (optional, quotes only)
+      -- tokenise the card on the device with the Stripe SDK --
+POST /v1/user/subscribe        { subscription_type, payment_method_id, promo_code }
+GET  /v1/user/subscription                                        (to display state)
+```
+
+**Card details never reach this API.** `payment_method_id` is a Stripe
+PaymentMethod created on the device with the publishable key. The old endpoint
+took `cc_number`, `cc_expiry` and `cc_cvv` as POST parameters; sending those
+here does nothing. The publishable key belongs in the app build, the secret
+key only on the server.
+
+apply-promocode **quotes and consumes nothing** — it is safe to call while the
+user is still deciding, and as often as they change their mind. The code is
+redeemed by subscribe.
+
+A 503 from any payment endpoint means this deployment has no usable Stripe
+key. It is a server state, not a request problem, and retrying will not help.
+
+#### Changing the card on file
+
+```
+GET  /v1/user/payment-method      -> { gateway, has_card }
+      -- tokenise the new card on the device --
+POST /v1/user/payment-method      { payment_method_id }
+      -> { card, moved_to_stripe, subscriptions_updated }
+```
+
+This is also the migration off the old gateway. A subscriber whose `gateway`
+reads `moneris` is still charged by the old application; changing their card
+here moves them, and `moved_to_stripe` says it happened. Nothing else moves
+them, so this is the only path.
+
+#### Stopping and restarting one
+
+```
+POST /v1/user/cancel-subscription    { reason }   (optional reason)
+POST /v1/user/resume-subscription
+```
+
+Cancelling **does not revoke access** — the subscription runs to its
+expiration date and simply does not renew. Show the remaining time rather than
+treating a cancelled subscription as ended. Resuming before that date undoes
+it; afterwards the user subscribes again.
+
+#### Ordering signage for a listing
+
+Four calls, and the order matters:
+
+```
+POST /v1/manage-listings/add-signages          { land_id, signage_id[], quantity[] }
+POST /v1/manage-listings/promocode             { land_id, promo_code }     (optional)
+POST /v1/manage-listings/update-shipping-cost  { land_id, shipping_method }
+POST /v1/manage-listings/update-payment        { land_id, payment_method_id }
+```
+
+**Apply the promo code before choosing shipping.** A promo code changes the
+order value, which invalidates the shipping already chosen — so applying one
+clears `signage_shipping_method` and the total, and update-payment then
+refuses with "Please choose a shipping method". Doing it in the other order
+loses the user's shipping selection without telling them.
+
+Two more prerequisites, both enforced: update-shipping-cost and
+update-payment refuse an order with no signs on it, and update-payment refuses
+a listing that has already been paid for.
+
+update-shipping-cost takes the **method**, not a price. The old endpoint read
+the amount out of a caller-supplied string and charged whatever it said; the
+rate card lives on the server now.
+
+#### Manager invitations
+
+Owner side, then the invited person's side — different accounts, so the app
+does both in different places:
+
+```
+POST /v1/manage-listings/add-manager        { land_id, first_name, last_name, user_email }
+      (the invited address is emailed)
+
+GET  /v1/user/invitations                   -> what is waiting for the caller
+POST /v1/user/invitations/respond           { id, status: accepted | declined }
+```
+
+No code is emailed: being signed in as the invited address is the
+authorisation. An invitation sent to someone with no account is waiting for
+them when they sign up with that address, so the app should check
+`user/invitations` after a signup as well as on the account screen.
 
 ### Differences from the previous API
 
@@ -1256,11 +1407,13 @@ MD;
 
             '/v1/security/forgot-password' => ['post' => [
                 'tags' => ['Security'],
-                'summary' => 'Send a password reset link',
-                'description' => 'Always reports success, whether or not the address has an account. '
-                    .'The previous version returned the validation error, which said there is no user '
-                    .'with this email address, so anyone could check whether an address was registered. '
-                    .'The link is served by the Yii application, which owns the reset page. '
+                'summary' => 'Send a password reset code',
+                'description' => 'Emails a short numeric code, which security/reset-password takes. '
+                    .'The previous version emailed a link to a page on the Yii application; that '
+                    .'application is being retired, so the app completes the reset itself. '
+                    .'Always reports success, whether or not the address has an account — the old '
+                    .'endpoint returned a validation error saying there is no user with this email '
+                    .'address, so anyone could check whether an address was registered. '
                     .'Rate limited per IP.',
                 'security' => [],
                 'requestBody' => self::formBody(
@@ -1273,6 +1426,37 @@ MD;
                 ]) + self::failures([
                     422 => 'Not a valid email address.',
                     429 => 'Too many attempts.',
+                ]),
+            ]],
+
+            '/v1/security/reset-password' => ['post' => [
+                'tags' => ['Security'],
+                'summary' => 'Finish a password reset with the emailed code',
+                'description' => 'Takes the code from the forgot-password email and sets a new '
+                    .'password. No token, because the caller cannot sign in. '
+                    .'A wrong code, an expired code and an address with no account all answer 422 '
+                    .'with the same message, so this cannot be used to discover which addresses are '
+                    .'registered. The code is single-use, lasts six hours, and dies after five wrong '
+                    .'attempts — after which 429 asks for a new one. '
+                    .'**On success every signed-in device is signed out**, including the old API\'s '
+                    .'sessions: auth_key is rotated, because a reset is what someone does when they '
+                    .'think another person has their account. The app signs in again with the new '
+                    .'password.',
+                'security' => [],
+                'requestBody' => self::formBody(
+                    [
+                        'email' => 'The account email address.',
+                        'code' => 'The code from the email.',
+                        'new_password' => 'At least 6 characters.',
+                    ],
+                    ['email', 'code', 'new_password'],
+                ),
+                'responses' => self::ok('The password was changed.', [
+                    'type' => 'object',
+                    'properties' => ['message' => ['type' => 'string']],
+                ]) + self::failures([
+                    422 => 'Missing fields, or the code is not valid.',
+                    429 => 'Too many wrong attempts on that code, or too many requests.',
                 ]),
             ]],
 
@@ -1334,7 +1518,7 @@ MD;
 
             '/v1/user/send-confirmation-code' => ['post' => [
                 'tags' => ['User'],
-                'summary' => 'Resend the email confirmation link',
+                'summary' => 'Resend the email confirmation code',
                 'description' => 'Works signed in and signed out. A signed-in caller is asking about '
                     .'their own account and gets a specific answer, including 409 when it is already '
                     .'confirmed. A caller supplying only an email gets the same reply whatever the '
@@ -1353,6 +1537,92 @@ MD;
                     409 => 'This account has already been confirmed. Signed-in callers only.',
                     422 => 'No token and no valid email address.',
                     429 => 'Too many attempts.',
+                ]),
+            ]],
+
+            '/v1/user/confirm-email' => ['post' => [
+                'tags' => ['User'],
+                'summary' => 'Confirm an email address with the emailed code',
+                'description' => 'The other half of send-confirmation-code, and the most important '
+                    .'of the flows moved off the Yii application: login refuses an unconfirmed '
+                    .'account once its guest period ends, so without this a new signup would become '
+                    .'an account nobody can enter. '
+                    .'No token, for that same reason — requiring one would require the thing '
+                    .'confirmation unlocks. '
+                    .'An already-confirmed account answers 200, not an error: the caller asked for a '
+                    .'state that is already true. A wrong code, an expired code and an unknown '
+                    .'address all answer 422 identically. The code lasts 24 hours and dies after '
+                    .'five wrong attempts.',
+                'security' => [],
+                'requestBody' => self::formBody(
+                    [
+                        'email' => 'The account email address.',
+                        'code' => 'The code from the confirmation email.',
+                    ],
+                    ['email', 'code'],
+                ),
+                'responses' => self::ok('Confirmed, or already was.', [
+                    'type' => 'object',
+                    'properties' => ['message' => ['type' => 'string']],
+                ]) + self::failures([
+                    422 => 'Missing fields, or the code is not valid.',
+                    429 => 'Too many wrong attempts on that code, or too many requests.',
+                ]),
+            ]],
+
+            '/v1/user/invitations' => ['get' => [
+                'tags' => ['User'],
+                'summary' => 'Invitations waiting for the caller to answer',
+                'description' => 'Invitations to manage somebody else\'s listing, from the invited '
+                    .'side. Previously answered by Accept and Decline links in the email, which went '
+                    .'to a page on the Yii application. '
+                    .'Matched on the account id **or** the invited address. Both, because '
+                    .'land_managers.user_id is resolved when the invitation is sent and is 0 for an '
+                    .'address with no account — matching on the id alone is why an invitation sent '
+                    .'before someone signed up stayed invisible to them afterwards. 4 of the 6 '
+                    .'pending invitations in production are in that state.',
+                'responses' => self::ok('Pending invitations, oldest first.', [
+                    'type' => 'object',
+                    'properties' => ['invitations' => ['type' => 'array', 'items' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'id' => ['type' => 'integer'],
+                            'land_id' => ['type' => 'integer'],
+                            'listing_name' => ['type' => 'string'],
+                            'owner_name' => ['type' => 'string'],
+                            'invited_as' => ['type' => 'string'],
+                            'invited_on' => ['type' => 'string'],
+                        ],
+                    ]]],
+                ]),
+            ]],
+
+            '/v1/user/invitations/respond' => ['post' => [
+                'tags' => ['User'],
+                'summary' => 'Accept or decline an invitation',
+                'description' => 'Being signed in as the invited address is the whole authorisation, '
+                    .'which is what the old web page checked and why no emailed code is involved. '
+                    .'Accepting also claims the row, writing the caller\'s id over the 0 left by an '
+                    .'invitation sent before the account existed. '
+                    .'Somebody else\'s invitation answers 404 rather than 403: these ids are '
+                    .'sequential, and a forbidden would confirm that a given invitation exists.',
+                'requestBody' => self::formBody(
+                    [
+                        'id' => 'The invitation id, from user/invitations.',
+                        'status' => 'accepted or declined.',
+                    ],
+                    ['id', 'status'],
+                ),
+                'responses' => self::ok('Answered, with whatever is still pending.', [
+                    'type' => 'object',
+                    'properties' => [
+                        'status' => ['type' => 'string'],
+                        'invitations' => ['type' => 'array', 'items' => ['type' => 'object']],
+                    ],
+                ]) + self::failures([
+                    404 => 'No such invitation, or it is not the callers to answer.',
+                    409 => 'That invitation has already been answered.',
+                    422 => 'Missing id, or a status other than accepted or declined.',
                 ]),
             ]],
 
@@ -2386,7 +2656,10 @@ MD;
             '/v1/manage-listings/add-signages' => ['post' => [
                 'tags' => ['Manage listings'],
                 'summary' => 'Add signs to the order',
-                'description' => 'signage_options is a map of catalogue id to quantity. '
+                'description' => '**First of four: this, promocode (optional), '
+                    .'update-shipping-cost, update-payment.** Nothing later in the sequence '
+                    .'works until an order has signs on it. '
+                    .'signage_options is a map of catalogue id to quantity. '
                     .'Prices come from the server catalogue, never from the request, and '
                     .'quantities are validated rather than merely truthy: the old loop tested '
                     .'if ($option && $qty), so a negative quantity was added to the stored one '
@@ -2410,7 +2683,13 @@ MD;
             '/v1/manage-listings/promocode' => ['post' => [
                 'tags' => ['Manage listings'],
                 'summary' => 'Price a promo code against the sign order',
-                'description' => 'A quote: the code is consumed when the order is paid, so it '
+                'description' => '**Second of four — call this before update-shipping-cost, not '
+                    .'after.** A code changes what the order is worth, which invalidates a '
+                    .'shipping method already chosen, so applying one clears '
+                    .'signage_shipping_method and the total. Called in the wrong order it '
+                    .'silently discards the shipping the user picked, and update-payment then '
+                    .'refuses the order. '
+                    .'A quote otherwise: the code is consumed when the order is paid, so it '
                     .'can be tried, changed and tried again. The codes own type decides what it '
                     .'is worth — the old version gave 100% off for any onetime row whatever its '
                     .'type said, and never marked one used at all, so a single-use code worked '
@@ -2435,7 +2714,10 @@ MD;
             '/v1/manage-listings/update-shipping-cost' => ['post' => [
                 'tags' => ['Manage listings'],
                 'summary' => 'Choose a shipping method',
-                'description' => 'Takes the method, not its price. The old endpoint split a '
+                'description' => '**Third of four.** Call it after add-signages, and after '
+                    .'promocode if a code is being used — a code applied afterwards wipes the '
+                    .'method chosen here. '
+                    .'Takes the method, not its price. The old endpoint split a '
                     .'caller-supplied carrier@@@service@@@amount string and used the third part '
                     .'as the shipping charge, which fed total_amount, which is the figure the '
                     .'payment endpoint charged — so posting @@@0.00 shipped for nothing. '
@@ -2459,7 +2741,11 @@ MD;
             '/v1/manage-listings/update-payment' => ['post' => [
                 'tags' => ['Manage listings'],
                 'summary' => 'Pay for the signs',
-                'description' => 'Takes a Stripe payment method id created on the device. It '
+                'description' => '**Last of four: add-signages, promocode (optional), '
+                    .'update-shipping-cost, then this.** It refuses an order with no signs on '
+                    .'it and one with no shipping method chosen, so both of those are '
+                    .'prerequisites rather than suggestions. '
+                    .'Takes a Stripe payment method id created on the device. It '
                     .'does not take a card number: the old endpoint took cc_number, '
                     .'cc_exp_month, cc_exp_year and cc_cvv and forwarded them to Moneris. '
                     .'payment_method_id is only required when there is something to pay. '
@@ -2661,7 +2947,7 @@ MD;
             ]],
 
             '/v1/user/apply-promocode' => ['post' => [
-                'tags' => ['Security'],
+                'tags' => ['Payments'],
                 'summary' => 'What a promo code is worth',
                 'description' => 'Quotes a price. Nothing is charged and no code is consumed, so '
                     .'this can be called as the customer types. Two changes from the old '
@@ -2691,7 +2977,7 @@ MD;
             ]],
 
             '/v1/user/subscription' => ['get' => [
-                'tags' => ['Security'],
+                'tags' => ['Payments'],
                 'summary' => 'What the callers subscription is doing',
                 'description' => 'renews is reported separately from cancelled, because they '
                     .'are not opposites: a legacy plan type, and a row the old Yii cron does '
@@ -2709,7 +2995,7 @@ MD;
             ]],
 
             '/v1/user/cancel-subscription' => ['post' => [
-                'tags' => ['Security'],
+                'tags' => ['Payments'],
                 'summary' => 'Stop a subscription renewing',
                 'description' => 'The first time either application has offered this: there '
                     .'was no endpoint, no screen and no setting, so a subscribers only way to '
@@ -2738,7 +3024,7 @@ MD;
             ]],
 
             '/v1/user/resume-subscription' => ['post' => [
-                'tags' => ['Security'],
+                'tags' => ['Payments'],
                 'summary' => 'Put a cancelled subscription back on renewal',
                 'description' => 'Only while it is still running; once it has expired, buying '
                     .'again is a purchase rather than a change of mind. '
@@ -2760,9 +3046,13 @@ MD;
             ]],
 
             '/v1/user/subscribe' => ['post' => [
-                'tags' => ['Security'],
+                'tags' => ['Payments'],
                 'summary' => 'Buy a property-access subscription',
-                'description' => 'Takes a Stripe payment method id created on the device by '
+                'description' => 'Quote first with user/apply-promocode if a code is involved — '
+                    .'that endpoint consumes nothing, and this one is what redeems the code. '
+                    .'Follow with user/subscription to show the result; the account block this '
+                    .'returns is a snapshot, not the subscription record. '
+                    .'Takes a Stripe payment method id created on the device by '
                     .'Stripes own SDK. It does not take a card number: the old endpoint took '
                     .'cc_number, cc_expiry and cc_cvv as POST parameters and forwarded them to '
                     .'Moneris, which is what puts that application in PCI DSS SAQ D scope. '
@@ -2812,7 +3102,7 @@ MD;
             ]],
 
             '/v1/stripe/webhook' => ['post' => [
-                'tags' => ['Security'],
+                'tags' => ['Payments'],
                 'summary' => 'Stripe callbacks',
                 'description' => 'Not for the app. Stripe posts here to report what happened '
                     .'after a request returned: a refund issued from the dashboard, a '
@@ -2868,7 +3158,7 @@ MD;
             ]],
 
             '/v1/wmu-subscription/subscribe' => ['post' => [
-                'tags' => ['Security'],
+                'tags' => ['Payments'],
                 'summary' => 'Buy a WMU layer subscription',
                 'description' => 'Buys this product on its own. A year of it already comes free with a property-access subscription, so this is for buying it separately or renewing after that year. Takes a Stripe payment method id created on the device, never a card number. The three products were three near-identical controllers of around 350 lines each in the old API; they are one code path here, over config/clas.php.'
                     .'Note that wmu_province is not set: the old endpoint never set it either — 817 rows are null — and the price list has per-province keys the API never read, always charging the annual rate.',
@@ -2904,7 +3194,7 @@ MD;
             ]],
 
             '/v1/dark-mode-subscription/subscribe' => ['post' => [
-                'tags' => ['Security'],
+                'tags' => ['Payments'],
                 'summary' => 'Buy a dark mode / privacy subscription',
                 'description' => 'Buys this product on its own. A year of it already comes free with a property-access subscription, so this is for buying it separately or renewing after that year. Takes a Stripe payment method id created on the device, never a card number. The three products were three near-identical controllers of around 350 lines each in the old API; they are one code path here, over config/clas.php.'
                     .'This is what allows a listing to be private or inactive; see manage-listings/update-description.',
@@ -2940,7 +3230,7 @@ MD;
             ]],
 
             '/v1/fishing-lands-subscription/subscribe' => ['post' => [
-                'tags' => ['Security'],
+                'tags' => ['Payments'],
                 'summary' => 'Buy a fishing lands regulations subscription',
                 'description' => 'Buys this product on its own. A year of it already comes free with a property-access subscription, so this is for buying it separately or renewing after that year. Takes a Stripe payment method id created on the device, never a card number. The three products were three near-identical controllers of around 350 lines each in the old API; they are one code path here, over config/clas.php.',
                 'requestBody' => self::formBody(
@@ -2976,7 +3266,7 @@ MD;
 
             '/v1/user/payment-method' => [
                 'get' => [
-                    'tags' => ['Security'],
+                    'tags' => ['Payments'],
                     'summary' => 'Which processor holds the card',
                     'description' => 'For support and reporting, not for display: the migration '
                         .'is silent by decision. Nothing changes from the customers side — same '
@@ -2995,7 +3285,7 @@ MD;
                     ]) + self::failures([401 => 'Missing, unknown or mismatched token.']),
                 ],
                 'post' => [
-                    'tags' => ['Security'],
+                    'tags' => ['Payments'],
                     'summary' => 'Replace the card, and move to Stripe',
                     'description' => 'Takes a Stripe payment method id created on the device, '
                         .'never a card number. '

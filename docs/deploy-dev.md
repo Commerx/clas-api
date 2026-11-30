@@ -465,6 +465,57 @@ before the secret is configured are redelivered rather than lost.
 
 ---
 
+## Before the old website is retired
+
+The emails this API sends still depend on that site for one thing, and it is
+worth stating as a requirement rather than leaving it in somebody's memory.
+
+**These five URLs must keep working**, exactly as they are:
+
+```
+/img/mailer/clas-email-header.png
+/img/logo.jpg
+/img/mailer/facebook-2.png
+/img/mailer/instagram-2.png
+/img/mailer/twitter-2.png
+```
+
+They are the header, logo and social icons in every CLAS email, built from
+`clas.legacy_web_url` by `resources/views/components/mail/layout.blade.php`.
+The decision is to keep hosting them on the website, which is fine — but the
+replacement site has to serve those paths, and a designer given a brief for a
+simple site has no way to know that. If they change, every email breaks, and
+not only future ones: **every CLAS email already delivered points at these
+same URLs**, so the damage reaches backwards into people's inboxes.
+
+The alternative, if the new site's paths are ever outside our control, is to
+copy the five files into this API's `public/img/mailer/` and point the layout
+at `APP_URL`. That removes the dependency instead of moving it, and takes
+about an hour.
+
+**Everything else the emails needed from that site is already gone.** Three
+flows used to finish on its pages, and all three are now in the app:
+
+| Flow | Was | Now |
+|---|---|---|
+| Password reset | `/user/recovery/reset?id=&code=` | a code, `POST /v1/security/reset-password` |
+| Email confirmation | `/user/registration/confirm?id=&code=` | a code, `POST /v1/user/confirm-email` |
+| Manager invitation | `/properties/manager-status?status=&id=` | `GET /v1/user/invitations`, `POST /v1/user/invitations/respond` |
+
+Confirmation was the urgent one: login refuses an unconfirmed account once its
+guest period ends, so a signup whose confirmation link had died would have
+left someone with an account they could never enter.
+
+Note what this does **not** change: the current app build still talks to v7 on
+the old domain, and the Yii application composes and sends its own reset mail
+through dektrium — `modules/api/controllers/v7/SecurityController.php:373`.
+So builds in the field keep working off the website for as long as it is up,
+and no feature flag is needed to run the two side by side. The codes also live
+in `clas_api.auth_codes` rather than the shared `token` table, so the two
+systems cannot interfere with each other.
+
+---
+
 ## Known gaps on this host
 
 Not blockers for dev, but they are why this is not production:

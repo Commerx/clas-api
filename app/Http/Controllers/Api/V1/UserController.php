@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Mail\IssueReported;
 use App\Models\Profile;
 use App\Models\User;
+use App\Services\AuthCodes;
 use App\Services\CardOnFile;
 use App\Services\Payments\PaymentGateway;
 use App\Services\Payments\PaymentGatewayException;
@@ -16,6 +17,7 @@ use App\Services\SubscriptionPurchase;
 use App\Support\V1\AccountPayload;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Validator;
@@ -54,8 +56,16 @@ class UserController extends Controller
      * The reply to every send-confirmation-code call that is not a signed-in
      * caller asking about their own confirmed account.
      */
-    private const SENT_MESSAGE = 'If that account needs confirming, a link is on its way. '
-        .'It contains a confirmation link that you must click to complete registration.';
+    private const SENT_MESSAGE = 'If that account needs confirming, a code is on its way. '
+        .'Enter it in the app to complete registration.';
+
+    /**
+     * One message for a wrong code, an expired code, and an address with no
+     * account — so this endpoint cannot be used to discover which addresses
+     * are registered. Matches SecurityController's wording for the same
+     * reason.
+     */
+    private const BAD_CODE = 'That code is not valid or has expired. Please request a new one.';
 
     /** Columns update-address may write. */
     private const ADDRESS_FIELDS = [
@@ -303,6 +313,190 @@ class UserController extends Controller
         }
 
         return ApiResponse::data(['message' => self::SENT_MESSAGE]);
+    }
+
+    /**
+     * Confirm an email address with the code from the message.
+     *
+     * The other half of send-confirmation-code, and what the Yii
+     * application's /user/registration/confirm page used to do. It is the
+     * most important of the flows moved off that application: login refuses
+     * an unconfirmed account once its guest period runs out, so without this
+     * a new signup eventually becomes an account nobody can enter.
+     *
+     * Unauthenticated, for that same reason — requiring a token would mean
+     * requiring the thing confirmation unlocks.
+     *
+     * Confirming an already-confirmed account answers success rather than an
+     * error. The caller asked for a state that is already true, and someone
+     * who taps the button twice should not be told off for it.
+     */
+    public function confirmEmail(Request $request, AuthCodes $codes): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'email' => ['required', 'email'],
+            'code' => ['required', 'string', 'max:16'],
+        ]);
+
+        if ($validator->fails()) {
+            return ApiResponse::invalid($validator->errors()->toArray());
+        }
+
+        $user = User::where('email', trim((string) $request->input('email')))->first();
+
+        // An unknown address and a wrong code answer identically, so this
+        // cannot be used to find out which addresses have accounts.
+        if ($user === null || $user->isBlocked()) {
+            return ApiResponse::error(self::BAD_CODE, 422);
+        }
+
+        if ($user->isConfirmed()) {
+            return ApiResponse::data(['message' => 'This account is already confirmed.']);
+        }
+
+        $result = $codes->verify(
+            (int) $user->id,
+            AuthCodes::EMAIL_CONFIRMATION,
+            trim((string) $request->input('code')),
+        );
+
+        if ($result === AuthCodes::LOCKED) {
+            return ApiResponse::error(
+                'That code has had too many wrong attempts. Please request a new one.',
+                429
+            );
+        }
+
+        if ($result !== AuthCodes::OK) {
+            return ApiResponse::error(self::BAD_CODE, 422);
+        }
+
+        // Unix seconds, because the Yii application reads this column too.
+        $user->confirmed_at = time();
+        $user->updated_at = time();
+        $user->save();
+
+        return ApiResponse::data(['message' => 'Your email address has been confirmed.']);
+    }
+
+    /**
+     * Invitations waiting for the caller to accept or decline.
+     *
+     * Matched on the account id *or* the invited address. Both, because
+     * `land_managers.user_id` is resolved when the invitation is sent: an
+     * invitation to somebody without an account stored 0, and matching on the
+     * id alone would hide it from them forever even after they signed up.
+     * Legacy rows hold 0 rather than NULL, so neither a null check nor an id
+     * match finds them — the address is the only thing that does.
+     */
+    public function invitations(Request $request): JsonResponse
+    {
+        return ApiResponse::data(['invitations' => $this->pendingInvitations($this->caller($request))]);
+    }
+
+    /**
+     * Accept or decline one.
+     *
+     * Replaces the accept and decline links in the invitation mail, which
+     * went to a page on the old web application. That page required the
+     * invited person to be signed in as the account named, and so does this:
+     * being that person is the whole authorisation, which is why no emailed
+     * code is involved.
+     */
+    public function respondToInvitation(Request $request): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'id' => ['required', 'integer'],
+            'status' => ['required', 'string', 'in:accepted,declined'],
+        ]);
+
+        if ($validator->fails()) {
+            return ApiResponse::invalid($validator->errors()->toArray());
+        }
+
+        $caller = $this->caller($request);
+        $status = (string) $request->input('status');
+
+        $invitation = DB::table('land_managers')
+            ->where('id', (int) $request->input('id'))
+            ->first(['id', 'user_id', 'user_email', 'status']);
+
+        /*
+         * Somebody else's invitation is reported as missing, not forbidden.
+         * These ids are sequential, so a "that is not yours" would let a
+         * caller count invitations and learn that a given id exists.
+         */
+        if ($invitation === null || ! $this->invitationBelongsTo($invitation, $caller)) {
+            return ApiResponse::notFound('No such invitation.');
+        }
+
+        if ($invitation->status !== 'pending') {
+            return ApiResponse::error('That invitation has already been answered.', 409);
+        }
+
+        DB::table('land_managers')
+            ->where('id', (int) $invitation->id)
+            ->update([
+                'status' => $status,
+                /*
+                 * Claim the row while we are here. It may have been sent
+                 * before this account existed, in which case user_id is 0 and
+                 * every other part of the system — this API and the Yii
+                 * application both — looks the manager up by id.
+                 */
+                'user_id' => (int) $caller->id,
+                'updated_at' => now(),
+            ]);
+
+        return ApiResponse::data([
+            'status' => $status,
+            'invitations' => $this->pendingInvitations($caller),
+        ]);
+    }
+
+    /** Whether this invitation is the caller's to answer. */
+    private function invitationBelongsTo(object $invitation, User $caller): bool
+    {
+        if ((int) $invitation->user_id === (int) $caller->id) {
+            return true;
+        }
+
+        // Addresses are compared case-insensitively: the invitation carries
+        // whatever the owner typed, which is not always how the invited
+        // person registered.
+        return strcasecmp(
+            trim((string) $invitation->user_email),
+            trim((string) $caller->email),
+        ) === 0;
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private function pendingInvitations(User $caller): array
+    {
+        return DB::table('land_managers as m')
+            ->join('land as l', 'l.land_id', '=', 'm.land_id')
+            ->leftJoin('profile as p', 'p.user_id', '=', 'l.owner')
+            ->where('m.status', 'pending')
+            ->where(function ($mine) use ($caller) {
+                $mine->where('m.user_id', (int) $caller->id)
+                    ->orWhereRaw('LOWER(TRIM(m.user_email)) = ?', [
+                        mb_strtolower(trim((string) $caller->email)),
+                    ]);
+            })
+            ->orderBy('m.id')
+            ->get([
+                'm.id', 'm.land_id', 'm.first_name', 'm.last_name',
+                'l.land_name', 'p.name as owner_name', 'm.created',
+            ])
+            ->map(fn ($row) => [
+                'id' => (int) $row->id,
+                'land_id' => (int) $row->land_id,
+                'listing_name' => (string) $row->land_name,
+                'owner_name' => (string) ($row->owner_name ?? ''),
+                'invited_as' => trim($row->first_name.' '.$row->last_name),
+                'invited_on' => (string) $row->created,
+            ])
+            ->all();
     }
 
     /**

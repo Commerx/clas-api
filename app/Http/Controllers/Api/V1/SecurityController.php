@@ -9,13 +9,15 @@ use App\Models\AppVersion;
 use App\Models\DeviceToken;
 use App\Models\KeyFeature;
 use App\Models\Rule;
-use App\Models\Token;
 use App\Models\User;
+use App\Services\AuthCodes;
 use App\Support\V1\AccountPayload;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 
 /**
  * Rebuild of modules/api/controllers/v7/SecurityController.php.
@@ -29,6 +31,16 @@ use Illuminate\Support\Facades\Validator;
  */
 class SecurityController extends Controller
 {
+    /**
+     * One message for a wrong code, an expired code, and an address with no
+     * account at all.
+     *
+     * Three different answers would let a stranger sort addresses into "has
+     * an account here" and "does not", which is the thing forgotPassword
+     * goes out of its way not to disclose.
+     */
+    private const BAD_CODE = 'That code is not valid or has expired. Please request a new one.';
+
     public function login(Request $request): JsonResponse
     {
         $login = (string) $request->input('login', '');
@@ -119,7 +131,7 @@ class SecurityController extends Controller
      * is now the same either way and the difference is only whether a message
      * is sent.
      */
-    public function forgotPassword(Request $request): JsonResponse
+    public function forgotPassword(Request $request, AuthCodes $codes): JsonResponse
     {
         $validator = Validator::make($request->all(), [
             'email' => ['required', 'email'],
@@ -132,21 +144,96 @@ class SecurityController extends Controller
         $user = User::where('email', trim((string) $request->input('email')))->first();
 
         if ($user !== null && ! $user->isBlocked()) {
-            $token = Token::issue((int) $user->id, Token::TYPE_RECOVERY);
+            $code = $codes->issue((int) $user->id, AuthCodes::PASSWORD_RESET);
 
             try {
                 Mail::to($user->email)->send(new ResetPassword(
                     name: (string) ($user->profile?->name ?: $user->username),
-                    url: $token->url(),
+                    code: $code,
                     hours: (int) round(((int) config('clas.recover_within')) / 3600),
                 ));
             } catch (\Throwable $e) {
                 report($e);
+
+                // Nothing was delivered, so leaving the code live would mean
+                // a code nobody has standing between this person and a retry.
+                $codes->forget((int) $user->id, AuthCodes::PASSWORD_RESET);
             }
         }
 
         return ApiResponse::data([
-            'message' => 'If that email address has an account, a reset link is on its way.',
+            'message' => 'If that email address has an account, a reset code is on its way.',
+        ]);
+    }
+
+    /**
+     * Finish a password reset with the code from the email.
+     *
+     * This is what the old web application's /user/recovery/reset page did.
+     * It is here because that application is being retired, and nothing in
+     * this one consumed the codes it was issuing — so reset would simply have
+     * stopped working the day the site went dark.
+     *
+     * Unauthenticated by necessity: the whole point is that the caller cannot
+     * sign in.
+     */
+    public function resetPassword(Request $request, AuthCodes $codes): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'email' => ['required', 'email'],
+            'code' => ['required', 'string', 'max:16'],
+            'new_password' => ['required', 'string', 'min:6', 'max:255'],
+        ]);
+
+        if ($validator->fails()) {
+            return ApiResponse::invalid($validator->errors()->toArray());
+        }
+
+        $user = User::where('email', trim((string) $request->input('email')))->first();
+
+        /*
+         * An unknown address is answered exactly as a wrong code is.
+         * forgotPassword above is careful not to reveal whether an address
+         * has an account, and it would be pointless for this endpoint to
+         * give that away instead.
+         */
+        if ($user === null || $user->isBlocked()) {
+            return ApiResponse::error(self::BAD_CODE, 422);
+        }
+
+        $result = $codes->verify(
+            (int) $user->id,
+            AuthCodes::PASSWORD_RESET,
+            trim((string) $request->input('code')),
+        );
+
+        if ($result === AuthCodes::LOCKED) {
+            return ApiResponse::error(
+                'That code has had too many wrong attempts. Please request a new one.',
+                429
+            );
+        }
+
+        if ($result !== AuthCodes::OK) {
+            return ApiResponse::error(self::BAD_CODE, 422);
+        }
+
+        /*
+         * A new auth_key as well as a new password.
+         *
+         * Both applications authenticate by `user.auth_key`, so rotating it
+         * signs out every device holding the old one. That is the point: a
+         * password reset is what somebody does when they fear another person
+         * has their account, and leaving that person signed in would make the
+         * reset theatre. The app signs in again with the new password.
+         */
+        $user->password_hash = Hash::make((string) $request->input('new_password'));
+        $user->auth_key = Str::random(32);
+        $user->updated_at = time();
+        $user->save();
+
+        return ApiResponse::data([
+            'message' => 'Your password has been changed. Please sign in with it.',
         ]);
     }
 

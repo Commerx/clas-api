@@ -6,6 +6,7 @@ use App\Mail\ConfirmEmail;
 use App\Mail\IssueReported;
 use App\Mail\ResetPassword;
 use App\Models\AppVersion;
+use App\Services\AuthCodes;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Tests\TestCase;
@@ -151,9 +152,24 @@ class AccountEndpointsTest extends TestCase
         $this->postJson('/v1/security/forgot-password', ['email' => $this->user->email])
             ->assertOk();
 
-        // Asking twice must not leave two working links, or every reset mail
-        // ever sent to the address stays live until it expires.
-        $this->assertSame(1, DB::table('token')
+        /*
+         * Asking twice must not leave two working codes, or every reset mail
+         * ever sent to the address stays live until it expires.
+         *
+         * This used to count rows in the shared `token` table, which is where
+         * the codes lived while the Yii application served the reset page.
+         * They are in this application's own schema now — see
+         * App\Services\AuthCodes — because a code short enough to type would
+         * also have been accepted by that page, which caps nothing.
+         */
+        $this->assertSame(1, DB::connection('clas_api')->table('auth_codes')
+            ->where('user_id', $this->user->id)
+            ->where('purpose', AuthCodes::PASSWORD_RESET)
+            ->count());
+
+        // And nothing is written to the old table any more, so the retired
+        // site cannot be used to spend a code issued here.
+        $this->assertSame(0, DB::table('token')
             ->where('user_id', $this->user->id)
             ->where('type', 1)
             ->count());
@@ -391,11 +407,16 @@ class AccountEndpointsTest extends TestCase
 
             Mail::assertSent(ConfirmEmail::class);
 
-            // A confirmation code is waiting for the link in that mail.
-            $this->assertSame(1, DB::table('token')
-                ->where('user_id', $data['id'])->where('type', 0)->count());
+            // A confirmation code is waiting for the code in that mail.
+            // In this application's own schema, not the shared `token` table
+            // the retired web application reads.
+            $this->assertSame(1, DB::connection('clas_api')->table('auth_codes')
+                ->where('user_id', $data['id'])
+                ->where('purpose', AuthCodes::EMAIL_CONFIRMATION)
+                ->count());
         } finally {
-            DB::table('token')->where('user_id', $data['id'])->delete();
+            DB::connection('clas_api')->table('auth_codes')
+                ->where('user_id', $data['id'])->delete();
             DB::table('profile')->where('user_id', $data['id'])->delete();
             DB::table('user')->where('id', $data['id'])->delete();
         }

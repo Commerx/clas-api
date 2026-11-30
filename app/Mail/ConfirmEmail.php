@@ -10,11 +10,19 @@ use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Queue\SerializesModels;
 
 /**
- * The link that completes a registration.
+ * The code that completes a registration.
  *
- * The link points at the Yii application, which serves the confirmation page
- * and owns the `token` table both applications share. Ported from
- * views/mail/confirmation.php.
+ * Ported from views/mail/confirmation.php, which linked to a page on the Yii
+ * application. The app takes the code instead, against
+ * POST /v1/user/confirm-email.
+ *
+ * This is the more urgent half of moving off that application. An unconfirmed
+ * account is refused at login — see SecurityController::login — so a signup
+ * whose confirmation link had died would leave someone with an account they
+ * could never enter and no way to say so.
+ *
+ * The code expires after config('clas.confirm_within') seconds, and
+ * user/send-confirmation-code issues a fresh one.
  */
 class ConfirmEmail extends Mailable
 {
@@ -22,7 +30,8 @@ class ConfirmEmail extends Mailable
 
     public function __construct(
         public string $name,
-        public string $url,
+        public string $code,
+        public int $hours,
     ) {}
 
     public function envelope(): Envelope

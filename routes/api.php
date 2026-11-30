@@ -54,6 +54,22 @@ Route::prefix('v1')->group(function () {
         // Both signed in and not: see App\Http\Middleware\IdentifyToken.
         Route::post('user/send-confirmation-code', [UserController::class, 'sendConfirmationCode'])
             ->middleware('auth.identify');
+
+        /*
+         * The other half of those two, which the old web application used to
+         * be. Both take the code from the email and neither can require a
+         * token: a password cannot be reset by someone who cannot sign in,
+         * and an unconfirmed account is refused at login, so requiring auth
+         * here would make confirmation impossible to complete.
+         *
+         * The throttle is doing real work on these two. A six-digit code
+         * allows five wrong guesses before it dies (App\Services\AuthCodes),
+         * but nothing stops a caller requesting a fresh code and guessing
+         * five more, so the per-IP limit is what bounds the whole game rather
+         * than each round of it.
+         */
+        Route::post('security/reset-password', [SecurityController::class, 'resetPassword']);
+        Route::post('user/confirm-email', [UserController::class, 'confirmEmail']);
     });
 
     /*
@@ -150,6 +166,26 @@ Route::prefix('v1')->group(function () {
         Route::post('user/account', [UserController::class, 'account']);
         Route::post('user/deactivate', [UserController::class, 'deactivate']);
         Route::post('user/report-issue', [UserController::class, 'reportIssue']);
+
+        /*
+         * Invitations to manage somebody else's listing, from the invited
+         * person's side.
+         *
+         * These replace the accept and decline links in the invitation mail,
+         * which pointed at the old web application. Unlike reset and
+         * confirmation they need no code: the invitation names an email
+         * address, so being signed in as that address is the proof, and that
+         * is exactly what the old page checked before it acted.
+         *
+         * Answering by id and not by code also fixes a gap rather than just
+         * relocating one. The invitation stored a user_id resolved when it
+         * was sent, so an invitation to an address with no account yet was
+         * stuck forever, even after that person signed up — 4 of the 6
+         * pending invitations in production are in that state. These match
+         * on the address as well, so signing up is enough to find it.
+         */
+        Route::get('user/invitations', [UserController::class, 'invitations']);
+        Route::post('user/invitations/respond', [UserController::class, 'respondToInvitation']);
 
         /*
          * Subscriptions. Phase 1 of the Moneris-to-Stripe move: new

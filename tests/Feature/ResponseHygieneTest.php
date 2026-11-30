@@ -68,6 +68,8 @@ class ResponseHygieneTest extends TestCase
         'v1/security/forgot-password',      // the caller cannot sign in
         'v1/user/signup',                   // no account yet
         'v1/user/send-confirmation-code',   // reached from the sign-in screen
+        'v1/security/reset-password',       // finishing a reset needs no token
+        'v1/user/confirm-email',            // login refuses an unconfirmed account
         'v1/stripe/webhook',                // Stripe signs it; it has no token to give
     ];
 
