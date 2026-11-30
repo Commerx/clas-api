@@ -95,6 +95,65 @@ class StripeGateway implements PaymentGateway
         );
     }
 
+    public function beginCardSetup(User $user, ?string $stripeVersion = null): SetupSession
+    {
+        $stripe = $this->client();
+
+        try {
+            $customerId = $this->customerFor($user);
+
+            $intent = $stripe->setupIntents->create([
+                'customer' => $customerId,
+
+                /*
+                 * The card is being saved so it can be charged later without
+                 * the cardholder present — the renewal a year from now. Say
+                 * so here and Stripe asks the issuer for the right mandate
+                 * during the sheet's 3-D Secure step, which is what makes
+                 * that unattended charge stand a chance of succeeding.
+                 */
+                'usage' => 'off_session',
+
+                // Cards only, for the same reason as charge(): nothing here
+                // redirects, so there is no return_url to supply.
+                'payment_method_types' => ['card'],
+
+                'metadata' => ['clas_user_id' => (string) $user->id],
+            ]);
+
+            /*
+             * Only with a version. The ephemeral key is what lets the sheet
+             * show cards the customer already has, and Stripe mints it
+             * against the API version the mobile SDK speaks — a guess here
+             * would be refused, or worse, hand the SDK a shape it cannot
+             * read. Without one the sheet still collects a card; it just
+             * starts empty, which is the right failure.
+             */
+            $ephemeralKey = null;
+
+            if ($stripeVersion !== null && $stripeVersion !== '') {
+                $key = $stripe->ephemeralKeys->create(
+                    ['customer' => $customerId],
+                    ['stripe_version' => $stripeVersion],
+                );
+
+                $ephemeralKey = (string) $key->secret;
+            }
+        } catch (ApiErrorException $e) {
+            throw new PaymentGatewayException(
+                'Card setup could not be started: '.$e->getMessage(), 0, $e
+            );
+        }
+
+        return new SetupSession(
+            setupIntentId: (string) $intent->id,
+            clientSecret: (string) $intent->client_secret,
+            customerId: $customerId,
+            publishableKey: (string) config('services.stripe.key'),
+            ephemeralKey: $ephemeralKey,
+        );
+    }
+
     public function charge(
         StoredCard $card,
         string $amount,

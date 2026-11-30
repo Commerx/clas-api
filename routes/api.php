@@ -203,6 +203,19 @@ Route::prefix('v1')->group(function () {
          * change a card are already in the app doing it deliberately —
          * nobody lapses for not noticing a prompt.
          */
+        /*
+         * Collecting a card in Stripe's own sheet, which is the only route
+         * that can finish a 3-D Secure challenge: on the other one the
+         * charge comes back needing authentication and the app has no
+         * client secret to present it with, so those cards never pay.
+         *
+         * Charges nothing and creates nothing. It hands back a SetupIntent;
+         * the payment method the sheet produces then goes to subscribe,
+         * payment-method or update-payment as before.
+         */
+        Route::post('user/setup-intent', [UserController::class, 'setupIntent'])
+            ->middleware('throttle:10,1');
+
         Route::get('user/payment-method', [UserController::class, 'paymentMethod']);
         Route::post('user/payment-method', [UserController::class, 'updatePaymentMethod'])
             ->middleware('throttle:10,1');

@@ -155,10 +155,26 @@ GET  /v1/user/subscription                                        (to display st
 ```
 
 **Card details never reach this API.** `payment_method_id` is a Stripe
-PaymentMethod created on the device with the publishable key. The old endpoint
-took `cc_number`, `cc_expiry` and `cc_cvv` as POST parameters; sending those
-here does nothing. The publishable key belongs in the app build, the secret
-key only on the server.
+PaymentMethod created on the device. The old endpoint took `cc_number`,
+`cc_expiry` and `cc_cvv` as POST parameters; sending those here does nothing.
+The secret key lives only on the server.
+
+There are two ways to produce that id, and they are not equivalent:
+
+```
+POST /v1/user/setup-intent    -> client_secret, customer_id, publishable_key
+      -- open Stripe's PaymentSheet with it; the card is collected and,
+         if the issuer asks for it, authenticated, then attached --
+      -- read the payment method id off the SetupIntent --
+POST /v1/user/subscribe       { subscription_type, payment_method_id }
+```
+
+**Prefer that one.** Building a card form in the app and calling
+`createPaymentMethod` also yields a `payment_method_id`, but it cannot finish
+a 3-D Secure challenge: the charge comes back unapproved, there is no client
+secret to present, and that card can never pay. The sheet authenticates
+before any charge. Stripe is also retiring the card widgets the other route
+depends on.
 
 apply-promocode **quotes and consumes nothing** — it is safe to call while the
 user is still deciding, and as often as they change their mind. The code is
@@ -171,7 +187,7 @@ key. It is a server state, not a request problem, and retrying will not help.
 
 ```
 GET  /v1/user/payment-method      -> { gateway, has_card }
-      -- tokenise the new card on the device --
+POST /v1/user/setup-intent        -> open the sheet, collect the new card
 POST /v1/user/payment-method      { payment_method_id }
       -> { card, moved_to_stripe, subscriptions_updated }
 ```
@@ -3261,6 +3277,57 @@ MD;
                     422 => 'payment_method_id missing, or the card could not be saved.',
                     429 => 'Too many attempts from this address.',
                     503 => 'This server has no usable Stripe key configured.',
+                ]),
+            ]],
+
+            '/v1/user/setup-intent' => ['post' => [
+                'tags' => ['Payments'],
+                'summary' => 'Start collecting a card in Stripes sheet',
+                'description' => 'Returns a SetupIntent for Stripes PaymentSheet. **Charges '
+                    .'nothing and creates nothing** — the payment method the sheet produces goes '
+                    .'to subscribe, payment-method or manage-listings/update-payment exactly as '
+                    .'one built by the app would.'
+                    ."\n\n"
+                    .'This exists because the other route cannot finish a 3-D Secure challenge. '
+                    .'An app that collects the card itself sends a payment_method_id, and if the '
+                    .'issuer then wants the cardholder to authenticate, the charge comes back '
+                    .'unapproved with no client secret for the app to present — so those cards '
+                    .'can never pay. Here the challenge happens in the sheet, before any money is '
+                    .'involved, and the charge that follows is against an approved card. It is '
+                    .'also where Stripe is going: the card widgets the other flow is built on are '
+                    .'being retired.'
+                    ."\n\n"
+                    .'The SetupIntent is created with `usage: off_session`, so the mandate taken '
+                    .'during authentication is the one next years renewal needs.'
+                    ."\n\n"
+                    .'`stripe_version` is optional. Supply the API version your Stripe SDK speaks '
+                    .'and the reply carries an `ephemeral_key`, which lets the sheet list cards '
+                    .'the customer already has; without it the sheet still collects a card and '
+                    .'simply starts empty. A guessed version would be refused by Stripe, which is '
+                    .'why there is no default.'
+                    ."\n\n"
+                    .'`publishable_key` is returned rather than built into the app, so the key can '
+                    .'be rotated or the Stripe account changed without a release.',
+                'requestBody' => self::formBody([
+                    'stripe_version' => 'Optional. The API version your SDK speaks, e.g. '
+                        .'2026-10-28.endive.',
+                ], []),
+                'responses' => self::ok('A SetupIntent the sheet can be opened with.', [
+                    'type' => 'object',
+                    'properties' => [
+                        'setup_intent_id' => ['type' => 'string'],
+                        'client_secret' => ['type' => 'string'],
+                        'customer_id' => ['type' => 'string'],
+                        'publishable_key' => ['type' => 'string'],
+                        'ephemeral_key' => ['type' => 'string', 'nullable' => true,
+                            'description' => 'Only when stripe_version was supplied.'],
+                        'merchant_display_name' => ['type' => 'string'],
+                    ],
+                ]) + self::failures([
+                    401 => 'Missing, unknown or mismatched token.',
+                    422 => 'Stripe refused to start the setup.',
+                    429 => 'Too many attempts.',
+                    503 => 'This server has no usable Stripe key.',
                 ]),
             ]],
 

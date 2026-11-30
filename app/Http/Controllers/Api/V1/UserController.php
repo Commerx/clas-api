@@ -711,6 +711,67 @@ class UserController extends Controller
     }
 
     /**
+     * Start collecting a card in Stripe's own sheet.
+     *
+     * The app can build its own card form and send the resulting
+     * payment_method_id to subscribe or payment-method, and that still
+     * works. What it cannot do on that route is finish a 3-D Secure
+     * challenge: the charge comes back requiring one, the app has no
+     * client secret to present it with, and the cardholder is simply told
+     * the payment did not complete. Those cards can never pay.
+     *
+     * This hands the app a SetupIntent instead, so authentication happens in
+     * the sheet before any money is involved, and the charge that follows is
+     * against a card the issuer has already approved. It is also the route
+     * Stripe is pushing everyone towards — the card widgets the other flow
+     * depends on are being retired.
+     *
+     * Nothing is charged here, and no subscription or order is created. The
+     * app takes the payment method the sheet produces and calls subscribe,
+     * payment-method or update-payment with it exactly as before.
+     */
+    public function setupIntent(Request $request, PaymentGateway $gateway): JsonResponse
+    {
+        if (! $gateway->isConfigured()) {
+            return ApiResponse::error('Payments are not available on this server.', 503);
+        }
+
+        $validator = Validator::make($request->all(), [
+            // The API version the caller's SDK speaks. Optional: without it
+            // the sheet cannot list cards already on file, which is a
+            // smaller loss than guessing a version Stripe would refuse.
+            'stripe_version' => ['nullable', 'string', 'max:32'],
+        ]);
+
+        if ($validator->fails()) {
+            return ApiResponse::invalid($validator->errors()->toArray());
+        }
+
+        $version = trim((string) $request->input('stripe_version', ''));
+
+        try {
+            $session = $gateway->beginCardSetup(
+                $this->caller($request),
+                $version === '' ? null : $version,
+            );
+        } catch (PaymentGatewayException $e) {
+            return ApiResponse::error($e->getMessage(), 422);
+        }
+
+        return ApiResponse::data([
+            'setup_intent_id' => $session->setupIntentId,
+            'client_secret' => $session->clientSecret,
+            'customer_id' => $session->customerId,
+
+            // Returned rather than built into the app, so the key can be
+            // rotated or the account changed without a release.
+            'publishable_key' => $session->publishableKey,
+            'ephemeral_key' => $session->ephemeralKey,
+            'merchant_display_name' => 'Canadian Land Access',
+        ]);
+    }
+
+    /**
      * Which processor holds the card.
      *
      * For support and reporting rather than for display: the migration is

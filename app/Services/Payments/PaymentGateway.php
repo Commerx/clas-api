@@ -48,6 +48,23 @@ interface PaymentGateway
     public function rememberCard(User $user, string $paymentMethodId): StoredCard;
 
     /**
+     * Start collecting a card in the gateway's own sheet.
+     *
+     * The alternative to the app building a card form and handing us the
+     * resulting id. It exists because that route cannot finish a 3-D Secure
+     * challenge: the charge comes back requiring one and the app has nothing
+     * to present it with, so those cards can never pay. Here the challenge
+     * happens inside the sheet, before any charge.
+     *
+     * `$stripeVersion` is the API version the caller's SDK speaks, which the
+     * gateway needs before it can let the sheet list the customer's existing
+     * cards. Null is fine; the sheet then starts empty.
+     *
+     * @throws PaymentGatewayException when the gateway refuses
+     */
+    public function beginCardSetup(User $user, ?string $stripeVersion = null): SetupSession;
+
+    /**
      * Charge a card the gateway is already holding.
      *
      * `$idempotencyKey` must be stable for a given logical charge: the
