@@ -252,19 +252,50 @@ class SubscriptionRenewals
     /**
      * Expire what has run out of grace, and the add-ons with it.
      *
-     * Scoped to this API's rows. The old cron's sweep does not filter on
-     * gateway, so during the overlap it may expire one of these too — which
-     * is harmless, because it computes the same outcome at the same boundary.
-     * Doing it here as well is what makes this correct once that cron is
-     * gone.
+     * Which rows this covers is `clas.subscriptions.expiry.gateways`, and it
+     * is the whole of what separates this from the old cron's sweep — the
+     * logic is otherwise the same boundary and the same cascade.
+     *
+     * It ships scoped to this API's rows. The old sweep does not filter on
+     * gateway, so during the overlap it may expire one of these too, which is
+     * harmless because the two compute the same outcome at the same edge.
+     * Widening this to `stripe,moneris` is how the Yii job is retired: there
+     * is no second implementation to write, only a list to add to once that
+     * cron is switched off. Doing both at once would have the two race over
+     * the same rows — not harmful, since expiring twice is idempotent, but it
+     * would make the mail go out twice.
      */
     private function expireOutOfGrace(bool $dryRun): int
     {
         $grace = (int) config('clas.subscriptions.renewal.grace_days');
+        $gateways = (array) config('clas.subscriptions.expiry.gateways');
+
+        $stripe = in_array('stripe', $gateways, true);
+        $moneris = in_array('moneris', $gateways, true);
+
+        // An empty or unrecognised list is a stop switch, not a shorthand for
+        // everything: a typo in the environment variable must not widen this
+        // sweep across the whole book.
+        if (! $stripe && ! $moneris) {
+            return 0;
+        }
 
         $expired = DB::table('user_subscription as us')
             ->join('user as u', 'u.id', '=', 'us.user_id')
-            ->where('us.gateway', 'stripe')
+            ->where(function ($group) use ($stripe, $moneris) {
+                if ($stripe) {
+                    $group->orWhere('us.gateway', 'stripe');
+                }
+
+                if ($moneris) {
+                    // NULL is the legacy value: every row written before the
+                    // gateway column existed is a Moneris row.
+                    $group->orWhere(function ($legacy) {
+                        $legacy->whereNull('us.gateway')
+                            ->orWhere('us.gateway', 'moneris');
+                    });
+                }
+            })
             ->where('us.status', 'Active')
             ->whereRaw('us.expiration_date < DATE_SUB(CURDATE(), INTERVAL ? DAY)', [$grace])
             ->get(['us.subscription_id', 'us.user_id', 'us.subscription_type', 'u.email'])

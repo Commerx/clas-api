@@ -34,8 +34,12 @@ use Illuminate\Support\Str;
  *    guessing a better one.
  *  - An account works for config('clas.guest_days') days before it is
  *    confirmed, via allow_guest and guest_expiry_at.
- *  - The confirmation link points at the Yii application, which owns the page
- *    that consumes it.
+ *
+ * What did change, and is worth saying because the line here used to claim
+ * the opposite: confirmation is a code the person types, not a link. The old
+ * message linked to the Yii application's confirmation page; this one mails
+ * an EMAIL_CONFIRMATION code that POST /v1/user/confirm-email verifies, so
+ * nothing in the signup path depends on that application being up.
  */
 class Registration
 {

@@ -6,6 +6,7 @@ use App\Mail\NewRequestForOwner;
 use App\Mail\RequestCancelled;
 use App\Mail\RequestDecided;
 use App\Mail\RequestMovement;
+use App\Mail\RequestTimedOut;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -45,6 +46,61 @@ class RequestNotifier
             // which is what decides the scan-in wording.
             source: ($land->source ?? '') === '' ? null : $land->source,
         ));
+    }
+
+    /**
+     * A request ran out before the owner answered it.
+     *
+     * Which message depends on whether anybody could have answered. A
+     * listing CLAS imported from a provincial dataset has no owner with an
+     * account, so "declined by the land owner" would be untrue — those
+     * requesters get RequestTimedOut, which says the owner was never
+     * reachable and that we are still trying.
+     *
+     * Everyone else gets the ordinary decision mail with `deleted`, which is
+     * the wording the old application used for a timeout and is already a
+     * branch in the template. The two applications must read alike while
+     * both are sending.
+     */
+    public function timedOut(object $request, object $land): void
+    {
+        $requester = $this->person((int) $request->requester_id);
+
+        if (! $this->canSendTo($requester, 'timed-out', $request)) {
+            return;
+        }
+
+        if (! $this->isImportedListing($land)) {
+            $this->decided($request, $land, 'deleted');
+
+            return;
+        }
+
+        $this->send($requester->email, new RequestTimedOut(
+            requesterName: $requester->name ?? '',
+            propertyName: $land->land_name ?? '',
+            requestedOn: $request->requested_at
+                ? date('M d, Y', (int) $request->requested_at)
+                : '',
+            windowHours: (int) config('clas.request_expiry_hours'),
+        ));
+    }
+
+    /**
+     * A listing imported from a provincial dataset rather than entered by
+     * its owner, and carrying a way to contact whoever does own it.
+     *
+     * Both halves matter: `source` alone means imported, but without a
+     * contact there is nobody for us to keep chasing, so the message about
+     * reaching out on their behalf would be empty.
+     */
+    private function isImportedListing(object $land): bool
+    {
+        if (($land->source ?? '') === '') {
+            return false;
+        }
+
+        return ($land->contact_email ?? '') !== '' || ($land->contact_phone ?? '') !== '';
     }
 
     /**

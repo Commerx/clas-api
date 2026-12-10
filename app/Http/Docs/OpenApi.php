@@ -3117,6 +3117,51 @@ MD;
                 ]),
             ]],
 
+            '/v1/contact' => ['post' => [
+                'tags' => ['User'],
+                'summary' => 'Send a message from the website contact form',
+                'description' => 'Not for the app. The marketing site posts here; the person '
+                    .'writing in has no account, so the endpoint takes no token. It touches no '
+                    .'table — it mails the message to the admin address, from this applications '
+                    .'own address with the sender in Reply-To, every field escaped. '
+                    .'Accepts JSON or form encoding. '
+                    .'The website posts this from its own server, so every genuine message '
+                    .'arrives from one IP; the per-IP throttle on the route therefore bounds '
+                    .'direct callers only, and the limit that protects the inbox is five '
+                    .'messages an hour per sender address, applied however the request arrived. '
+                    .'A `company` field is a honeypot: a request that fills it is answered 200 '
+                    .'and discarded, so a bot gets no signal to tune against. Nothing in the '
+                    .'reply says whether the message was sent, dropped or refused for coming '
+                    .'too fast. '
+                    .'reCAPTCHA v2 is checked when this server has a secret configured, and is '
+                    .'off when it has not — the form keeps its honeypot and its rate limit '
+                    .'either way, so a deployment without keys does not silently remove the '
+                    .'only way to reach CLAS from the website. A failed captcha is a 422 '
+                    .'against recaptcha_token, checked before the senders rate limit is spent '
+                    .'so that failing it cannot lock a real person out of their own allowance. '
+                    .'Being unable to reach Google is not a failed captcha and does not refuse '
+                    .'the message.',
+                'security' => [],
+                'requestBody' => self::formBody([
+                    'name' => 'Required, 2 to 120 characters.',
+                    'email' => 'Required. Where a reply would go; not verified.',
+                    'message' => 'Required, 10 to 5000 characters.',
+                    'company' => 'Leave empty. A filled value is treated as spam.',
+                    'recaptcha_token' => 'The reCAPTCHA v2 response. Required only when this '
+                        .'server has a secret configured.',
+                ], ['name', 'email', 'message']),
+                'responses' => self::ok('Accepted.', [
+                    'type' => 'object',
+                    'properties' => [
+                        'sent' => ['type' => 'boolean'],
+                        'message' => ['type' => 'string', 'description' => 'Wording to show the sender.'],
+                    ],
+                ]) + self::failures([
+                    422 => 'Validation failed, or the captcha was not passed; see errors.',
+                    429 => 'Too many messages from this sender address, or from this IP.',
+                ]),
+            ]],
+
             '/v1/stripe/webhook' => ['post' => [
                 'tags' => ['Payments'],
                 'summary' => 'Stripe callbacks',

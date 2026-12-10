@@ -26,6 +26,36 @@ return [
 
     'admin_email' => env('ADMIN_EMAIL', 'info@canadianlandaccess.com'),
 
+    /*
+     * Who gets the overnight operations report.
+     *
+     * The Yii version hardcodes two named individuals in the command itself,
+     * which is how a report keeps going to somebody who has left. Empty by
+     * default: with nobody configured the command says so and sends nothing,
+     * rather than mailing a default address that may be a mailing list.
+     */
+    'ops_report_emails' => array_values(array_filter(array_map(
+        'trim',
+        explode(',', (string) env('OPS_REPORT_EMAILS', '')),
+    ))),
+
+    /*
+     * reCAPTCHA v2 ("I'm not a robot"), on the website's contact form.
+     *
+     * Only that form uses it — the app has no captcha and cannot show one.
+     * With no secret configured the check is off and App\Services\Recaptcha
+     * says so in the log; the form still has its honeypot and its per-sender
+     * rate limit. See App\Http\Controllers\Api\V1\ContactController for why
+     * that is the default rather than refusing every message.
+     *
+     * The site key is not here: it is published in the page markup, so it
+     * belongs to the website's configuration, not this one.
+     */
+    'recaptcha' => [
+        'secret' => (string) env('RECAPTCHA_SECRET', ''),
+        'timeout' => (int) env('RECAPTCHA_TIMEOUT', 5),
+    ],
+
     /* How long a confirmation or recovery code stays usable, in seconds. */
     'confirm_within' => 86400,
     'recover_within' => 21600,
@@ -45,8 +75,115 @@ return [
         'max_attempts' => (int) env('AUTH_CODE_MAX_ATTEMPTS', 5),
     ],
 
+    /*
+     * The daily digest telling a land owner what is waiting for them.
+     *
+     * **Off by default**, for the same reason as the confirmation reminders:
+     * it reports current state rather than acting on it, so running it beside
+     * the Yii requests cron sends every owner two digests a day.
+     *
+     * `action_url_base` is the sore point. The old digest carried Accept and
+     * Deny buttons pointing at `canadianlandaccess.com/requests/process`,
+     * which is a page on the application being retired. Those links are not a
+     * hole — that action checks the session and that the caller manages the
+     * listing — but they stop working when the site does.
+     *
+     * Null means the digest tells owners to open the app instead, which is
+     * always true. Set it to a base URL once somewhere can serve
+     * `?status=&id=` behind a login, and the buttons come back without a code
+     * change. Shipping a link that is about to break is the one option not
+     * taken.
+     */
+    'owner_digest' => [
+        'enabled' => (bool) env('OWNER_DIGEST_ENABLED', false),
+        'booking_window_days' => (int) env('OWNER_DIGEST_BOOKING_DAYS', 7),
+        'action_url_base' => env('OWNER_DIGEST_ACTION_URL') ?: null,
+    ],
+
+    /*
+     * Nudging somebody who signed up and never confirmed their email.
+     *
+     * **Off by default, and this one must stay off until the Yii payments
+     * cron is switched off.** Unlike the other ported jobs, this one cannot
+     * run beside its counterpart: that cron sends its own reminder on the
+     * same schedule and knows nothing about the record this one keeps, so
+     * both running means two of every message.
+     *
+     * `days` is the account's age, in days, at each nudge — the same 2, 4 and
+     * 6 the old job uses. A stage is recorded whether or not it is mailed, so
+     * an account that becomes due for several at once gets the latest one
+     * rather than all of them.
+     */
+    'confirmation_reminders' => [
+        'enabled' => (bool) env('CONFIRMATION_REMINDERS_ENABLED', false),
+        'days' => [2, 4, 6],
+    ],
+
+    /*
+     * The thank-you note after a visit, and how recent a checkout has to be
+     * to still deserve one.
+     *
+     * `requests.send_app_review_email` is set to 1 when somebody checks out —
+     * by this application and by the old API — and the Yii services cron is
+     * supposed to set it to 2 and send the mail. **It never has.** 1,292 rows
+     * are sitting at 1, from July 2024 to November 2026, and not one has ever
+     * reached 2.
+     *
+     * So this window is not a nicety. Without it, the first run of the ported
+     * job would mail everyone who has visited a property in the last two and
+     * a half years to ask how their trip went. Rows older than this are left
+     * where they are rather than sent; clearing that backlog is a separate
+     * decision, recorded in docs/retiring-the-yii-app.md.
+     */
+    'app_review' => [
+        'within_days' => (int) env('APP_REVIEW_WITHIN_DAYS', 7),
+    ],
+
+    /*
+     * How long a land owner has to answer a booking request before it
+     * expires, in hours.
+     *
+     * The Yii application expires these twice, at different thresholds, and
+     * has done for years: ServicesController::updatePendingRequests() at 24
+     * hours and RequestsController::expirePendingNotifications() at 36. The
+     * 24-hour job always wins, so the 36-hour rule has never fired — dead
+     * code that reads as live.
+     *
+     * 36 is the deliberate choice (Suresh, 2026-12-10): it gives a request
+     * made late in the evening a full calendar day on the owner's screen,
+     * which 24 does not.
+     *
+     * Note that the mail for an imported listing used to state a 48-hour
+     * window, matching neither job. It now states this value, so the promise
+     * and the behaviour cannot drift apart again.
+     */
+    'request_expiry_hours' => (int) env('REQUEST_EXPIRY_HOURS', 36),
+
     /* An unconfirmed account keeps working for this long after signing up. */
     'guest_days' => 7,
+
+    /*
+     * Whether this application enforces the end of that grace period.
+     *
+     * It does not today, and that is the point of the flag. `guest_days` is
+     * written into `guest_expiry_at` at signup and then read by nobody here:
+     * `allowsGuest()` asks only whether `allow_guest` is 1. What actually
+     * ends the grace period is the Yii application's nightly `php yii
+     * payments` job, whose blockLoginForUnverifiedUsers() sets
+     * `allow_guest = 0` and issues a new `auth_key` once the expiry has
+     * passed.
+     *
+     * So the one security control this application leans on the old one for
+     * is the one that stops an unconfirmed account logging in forever. Turn
+     * this on and the expiry is honoured here too, at which point the job
+     * going away — or simply failing quietly — stops mattering.
+     *
+     * Off by default because switching it on changes login for the mobile
+     * app as well as the website, and because a handful of accounts that
+     * signed up in the last seven days are sitting inside the grace period
+     * at any moment. It is a decision, not a default.
+     */
+    'enforce_guest_expiry' => (bool) env('CLAS_ENFORCE_GUEST_EXPIRY', false),
 
     /*
      * What things cost, and what a subscription of each type is.
@@ -147,6 +284,28 @@ return [
          * that one does not. docs/moneris-to-stripe-migration.md records the
          * pair of invariants together.
          */
+        /*
+         * Which rows the expiry sweep covers.
+         *
+         * Stripe only today, because the Yii payments job sweeps the whole
+         * book on its own schedule and does not filter on gateway. Both
+         * running would be harmless to the data — expiring an expired row
+         * computes the same answer — but each sends the subscriber a
+         * "your subscription has ended" mail, and they would get two.
+         *
+         * Add 'moneris' the day that job is switched off. That is the entire
+         * migration of it: the sweep, its seven-day grace and its cascade
+         * into the three add-on tables are already here, and already fix the
+         * old one's habit of expiring only the first add-on row per user.
+         * docs/retiring-the-yii-app.md tracks the rest of that handover.
+         */
+        'expiry' => [
+            'gateways' => array_values(array_filter(array_map(
+                'trim',
+                explode(',', (string) env('SUBSCRIPTION_EXPIRY_GATEWAYS', 'stripe')),
+            ))),
+        ],
+
         'reminder' => [
             'days_before' => (int) env('RENEWAL_REMINDER_DAYS', 7),
 

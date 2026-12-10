@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\V1\ChatController;
+use App\Http\Controllers\Api\V1\ContactController;
 use App\Http\Controllers\Api\V1\FishingLandsController;
 use App\Http\Controllers\Api\V1\HuntersTagsController;
 use App\Http\Controllers\Api\V1\ListingsController;
@@ -71,6 +72,22 @@ Route::prefix('v1')->group(function () {
         Route::post('security/reset-password', [SecurityController::class, 'resetPassword']);
         Route::post('user/confirm-email', [UserController::class, 'confirmEmail']);
     });
+
+    /*
+     * The marketing site's contact form.
+     *
+     * Open because the people writing in have no account — that is the whole
+     * point of a contact form — and it touches nothing but the outgoing mail.
+     *
+     * The throttle here is deliberately looser than the six above, and it is
+     * not what protects the inbox. The website posts this from its own
+     * server, so every genuine message arrives from one address; a tight
+     * per-IP limit would be a limit on every visitor at once. This bounds a
+     * caller hitting the endpoint directly, and ContactController applies a
+     * per-sender-address limit that holds whichever way the request arrived.
+     */
+    Route::post('contact', ContactController::class)
+        ->middleware('throttle:30,1');
 
     /*
      * Stripe's callbacks.

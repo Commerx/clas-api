@@ -349,6 +349,69 @@ class RenewalSchedulerTest extends TestCase
             ->where('subscription_id', $id)->value('status'));
     }
 
+    /**
+     * Widening the gateway list is the whole of retiring the Yii sweep.
+     *
+     * The previous test pins the default — Stripe only, so the two
+     * applications cannot both mail the same person. This one pins what
+     * happens the day `SUBSCRIPTION_EXPIRY_GATEWAYS` gains `moneris`: the
+     * same sweep, the same grace, the same cascade, now over the rows the
+     * old cron used to own. If this needs a second implementation written,
+     * something has gone wrong.
+     */
+    public function test_widening_the_gateway_list_expires_moneris_rows_too(): void
+    {
+        config(['clas.subscriptions.expiry.gateways' => ['stripe', 'moneris']]);
+
+        $id = $this->subscription([
+            'gateway' => 'moneris',
+            'expiration_date' => now()->subDays(30)->format('Y-m-d'),
+        ]);
+
+        $this->assertSame(1, $this->renewals()->run()['expired']);
+
+        $this->assertSame('Expired', DB::table('user_subscription')
+            ->where('subscription_id', $id)->value('status'));
+    }
+
+    /**
+     * A legacy row carries no gateway at all, and must count as Moneris.
+     *
+     * Every subscription written before the gateway column existed holds
+     * NULL — which is nearly the whole book. A filter that names 'moneris'
+     * and forgets NULL would widen to almost nothing.
+     */
+    public function test_a_null_gateway_counts_as_moneris_when_widened(): void
+    {
+        config(['clas.subscriptions.expiry.gateways' => ['stripe', 'moneris']]);
+
+        $id = $this->subscription([
+            'gateway' => null,
+            'expiration_date' => now()->subDays(30)->format('Y-m-d'),
+        ]);
+
+        $this->assertSame(1, $this->renewals()->run()['expired']);
+
+        $this->assertSame('Expired', DB::table('user_subscription')
+            ->where('subscription_id', $id)->value('status'));
+    }
+
+    /** An empty list is a stop switch, not a shorthand for everything. */
+    public function test_an_empty_gateway_list_expires_nothing(): void
+    {
+        config(['clas.subscriptions.expiry.gateways' => []]);
+
+        $id = $this->subscription([
+            'expiration_date' => now()->subDays(30)->format('Y-m-d'),
+            'stripe_payment_method_id' => 'pm_whatever',
+        ]);
+
+        $this->assertSame(0, $this->renewals()->run()['expired']);
+
+        $this->assertSame('Active', DB::table('user_subscription')
+            ->where('subscription_id', $id)->value('status'));
+    }
+
     /** A declined renewal is recorded and the customer told. */
     public function test_a_declined_renewal_is_recorded_and_notified(): void
     {

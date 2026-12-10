@@ -90,9 +90,38 @@ class User extends Model
         return (int) $this->blocked_at > 0;
     }
 
+    /**
+     * Whether this account is inside the grace period a new signup gets
+     * before it has to confirm its email. Login skips both the confirmation
+     * and the blocked check while it is.
+     *
+     * Whether the grace period ever ends here is `clas.enforce_guest_expiry`
+     * — see the note on it, which is the whole of why this is not simply a
+     * comparison. With it off, this reads `allow_guest` alone, as it always
+     * has, and the Yii payments job remains the only thing that closes the
+     * window.
+     *
+     * A missing or zero `guest_expiry_at` counts as no grace period rather
+     * than an endless one. Every path that sets `allow_guest` to 1 writes an
+     * expiry in the same breath — this application's Registration, the Yii
+     * RegistrationController, and the v4 to v7 API controllers — so a row
+     * holding one without the other is malformed, and the safe reading of a
+     * malformed grace period is that there isn't one. Note that such a row
+     * is also invisible to the Yii job, whose `guest_expiry_at <= $ts` is
+     * never true for a NULL: today those accounts are in guest mode
+     * permanently, and this is what ends that.
+     */
     public function allowsGuest(): bool
     {
-        return (int) $this->allow_guest === 1;
+        if ((int) $this->allow_guest !== 1) {
+            return false;
+        }
+
+        if (! config('clas.enforce_guest_expiry')) {
+            return true;
+        }
+
+        return (int) $this->guest_expiry_at > time();
     }
 
     /**

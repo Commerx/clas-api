@@ -71,6 +71,7 @@ class ResponseHygieneTest extends TestCase
         'v1/security/reset-password',       // finishing a reset needs no token
         'v1/user/confirm-email',            // login refuses an unconfirmed account
         'v1/stripe/webhook',                // Stripe signs it; it has no token to give
+        'v1/contact',                       // the website's contact form; whoever writes in has no account
     ];
 
     /**
@@ -147,6 +148,7 @@ class ResponseHygieneTest extends TestCase
             'v1/security/forgot-password',
             'v1/user/signup',
             'v1/user/send-confirmation-code',
+            'v1/contact',
         ];
 
         $unlimited = [];
