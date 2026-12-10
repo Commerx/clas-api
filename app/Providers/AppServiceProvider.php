@@ -2,8 +2,11 @@
 
 namespace App\Providers;
 
+use App\Listeners\BlockUnapprovedRecipients;
 use App\Services\Payments\PaymentGateway;
 use App\Services\Payments\StripeGateway;
+use Illuminate\Mail\Events\MessageSending;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -26,6 +29,12 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        /*
+         * The last thing between a staging deployment and the real mailing
+         * list. Off unless `clas.mail_allowed_domains` names a domain, so
+         * production is unaffected; see the listener for why it cancels
+         * rather than redirecting.
+         */
+        Event::listen(MessageSending::class, BlockUnapprovedRecipients::class);
     }
 }

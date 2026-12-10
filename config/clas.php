@@ -27,6 +27,32 @@ return [
     'admin_email' => env('ADMIN_EMAIL', 'info@canadianlandaccess.com'),
 
     /*
+     * Addresses this deployment is allowed to send mail to.
+     *
+     * Empty means no restriction, which is what production wants. Naming any
+     * domain turns the restriction on: a message is cancelled unless **every**
+     * recipient is at one of them, and the attempt is logged.
+     *
+     * The dev host carries a copy of the production database. The scrub
+     * rewrites addresses to `@dev.invalid`, but that is one SQL script
+     * standing between a staging cron and sixteen thousand real people — and
+     * it only protects rows that existed when it ran. A new import, a missed
+     * table, a hand-restored row: any of those puts a live address back in
+     * reach of a job that mails on a schedule.
+     *
+     * So this is the second lock, applied at the last moment before a message
+     * leaves. It cancels rather than redirects: a redirected message still
+     * went somewhere, and somebody has to read it to notice it was wrong.
+     *
+     * `@dev.invalid` is blocked too, which is the point. Those are not real
+     * people, but each one is a hard bounce against the sending domain.
+     */
+    'mail_allowed_domains' => array_values(array_filter(array_map(
+        'trim',
+        explode(',', (string) env('MAIL_ALLOWED_DOMAINS', '')),
+    ))),
+
+    /*
      * Who gets the overnight operations report.
      *
      * The Yii version hardcodes two named individuals in the command itself,

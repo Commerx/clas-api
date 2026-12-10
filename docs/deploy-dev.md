@@ -278,6 +278,14 @@ ADMIN_EMAIL=...
 
 Three of these are easy to get wrong:
 
+- **`MAIL_ALLOWED_DOMAINS=commerx.com`** is what stops this host mailing
+  customers. The database here is a production copy and the scheduler runs
+  the same jobs production will. The scrub rewrites addresses to
+  `@dev.invalid`, but that is one SQL script covering the rows that existed
+  when it ran — a fresh import or a hand-restored row puts a live address
+  back within reach of a cron. With this set, a message is cancelled unless
+  every recipient, Bcc included, is at an allowed domain, and the attempt is
+  logged. Leave it **empty in production**.
 - **`APP_DEBUG=false`** even on dev. With it on, an exception page prints the
   configuration, including the Stripe secret.
 - **`APP_URL`** is what the `/docs` console calls and what appears as the
