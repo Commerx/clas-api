@@ -422,9 +422,19 @@ thing worth seeing before anything is able to send.
 
 ```bash
 cd /var/www/api
-php artisan clas:send-renewal-reminders --dry-run
-php artisan clas:renew-subscriptions --dry-run
+sudo -u www-data php artisan clas:send-renewal-reminders --dry-run
+sudo -u www-data php artisan clas:renew-subscriptions --dry-run
 ```
+
+**Run maintenance commands as `www-data`, not as `ubuntu`.** The scheduler
+runs as `www-data`, so this is the only way a hand-run behaves like a
+scheduled one — and `storage/logs/laravel.log` is owned by `www-data`, which
+`ubuntu` is not in the group for. Any command that logs a warning while
+running as `ubuntu` throws `could not be opened in append mode` and stops,
+which turns a logged line into a failed run.
+
+`tinker` needs a writable home as well: `sudo -u www-data HOME=/tmp php
+artisan tinker`.
 
 Neither sends or charges anything. Only once those look right, install the
 heartbeat — **in `www-data`'s crontab, not `ubuntu`'s**:

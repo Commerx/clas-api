@@ -11,6 +11,7 @@ use App\Services\Payments\StoredCard;
 use App\Services\SubscriptionRenewals;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
@@ -61,6 +62,10 @@ class RenewalSchedulerTest extends TestCase
 
     protected function tearDown(): void
     {
+        // Each test here attaches a card; without this the sandbox
+        // customer accumulates one per run until Stripe refuses more.
+        $this->detachSandboxCards((int) $this->user->id);
+
         if (isset($this->user)) {
             $this->clear();
         }
@@ -110,6 +115,28 @@ class RenewalSchedulerTest extends TestCase
             'amount_paid' => '9.99',
             'customer_id' => 'CLAS-USER-'.$this->user->id,
         ], $overrides));
+    }
+
+    /** A row as the old application left it: auto-renewing, vault token, no Stripe. */
+    private function monerisSubscription(array $overrides = []): int
+    {
+        return $this->subscription(array_merge([
+            'gateway' => 'moneris',
+            'auto_renew' => 1,
+            'data_key' => 'dk_'.Str::random(12),
+            'stripe_payment_method_id' => null,
+            'stripe_customer_id' => null,
+            'expiration_date' => now()->format('Y-m-d'),
+        ], $overrides));
+    }
+
+    /** @return array<int, int> */
+    private function dueIds(): array
+    {
+        return array_map(
+            static fn (object $row): int => (int) $row->subscription_id,
+            $this->renewals()->due(),
+        );
     }
 
     private function renewals(): SubscriptionRenewals
@@ -410,6 +437,94 @@ class RenewalSchedulerTest extends TestCase
 
         $this->assertSame('Active', DB::table('user_subscription')
             ->where('subscription_id', $id)->value('status'));
+    }
+
+    // ---- taking over the Moneris book ------------------------------------
+
+    /** By default this scheduler does not see the old book at all. */
+    public function test_a_moneris_row_is_not_selected_by_default(): void
+    {
+        $id = $this->monerisSubscription();
+
+        $this->assertNotContains($id, $this->dueIds());
+    }
+
+    public function test_adding_moneris_to_the_gateway_list_selects_it(): void
+    {
+        config(['clas.subscriptions.renewal.gateways' => ['stripe', 'moneris']]);
+        $id = $this->monerisSubscription();
+
+        $this->assertContains($id, $this->dueIds());
+    }
+
+    /** NULL is the legacy value, and nearly the whole book carries it. */
+    public function test_a_null_gateway_row_is_selected_as_moneris(): void
+    {
+        config(['clas.subscriptions.renewal.gateways' => ['stripe', 'moneris']]);
+        $id = $this->monerisSubscription(['gateway' => null]);
+
+        $this->assertContains($id, $this->dueIds());
+    }
+
+    /** No stored card, nothing to spend — the old cron skips these too. */
+    public function test_a_moneris_row_without_a_data_key_is_not_selected(): void
+    {
+        config(['clas.subscriptions.renewal.gateways' => ['stripe', 'moneris']]);
+        $id = $this->monerisSubscription(['data_key' => null]);
+
+        $this->assertNotContains($id, $this->dueIds());
+    }
+
+    /**
+     * `auto_renew = 1` is what separates the two books.
+     *
+     * Every row this API creates carries 0 by the coexistence invariant, so
+     * a Moneris-looking row with 0 is one of ours and must not be picked up
+     * twice.
+     */
+    public function test_a_moneris_row_that_does_not_auto_renew_is_not_selected(): void
+    {
+        config(['clas.subscriptions.renewal.gateways' => ['stripe', 'moneris']]);
+        $id = $this->monerisSubscription(['auto_renew' => 0]);
+
+        $this->assertNotContains($id, $this->dueIds());
+    }
+
+    /**
+     * Selected is not charged.
+     *
+     * Through the changeover the scheduler lists what it would take from the
+     * old book so the two can be compared, while the Yii cron is still the
+     * one charging. If selection alone were enough to charge, that
+     * comparison would double-bill every subscriber in it.
+     */
+    public function test_a_moneris_row_is_selected_but_not_charged(): void
+    {
+        config([
+            'clas.subscriptions.renewal.gateways' => ['stripe', 'moneris'],
+            'clas.subscriptions.renewal.charge_moneris' => false,
+        ]);
+
+        $id = $this->monerisSubscription();
+
+        $tally = $this->renewals()->run();
+
+        $this->assertContains($id, $this->dueIds());
+        $this->assertSame(0, $tally['renewed']);
+
+        $this->assertSame(
+            0,
+            DB::table('subscription_transactions')->where('subscription_id', $id)->count(),
+            'A charge was attempted against the book the Yii cron still owns.'
+        );
+
+        $row = DB::table('user_subscription')->where('subscription_id', $id)->first();
+        $this->assertSame('Active', $row->status);
+        $this->assertSame(
+            now()->format('Y-m-d'),
+            substr((string) $row->expiration_date, 0, 10),
+            'The subscription was extended without being paid for.'
+        );
     }
 
     /** A declined renewal is recorded and the customer told. */

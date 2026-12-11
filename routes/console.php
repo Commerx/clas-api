@@ -139,3 +139,19 @@ Schedule::command('clas:send-ops-report')
     ->dailyAt('09:00')
     ->withoutOverlapping()
     ->onOneServer();
+
+/*
+ * Push new accounts into the CRM, once a day.
+ *
+ * Inert until PIPEDRIVE_API_TOKEN is set. The old integration hardcodes its
+ * token in the Yii repository, so rotate it rather than copying it across —
+ * it is in that history and on every machine with a clone.
+ *
+ * Persons goes to Pipedrive v2 and notes stays on v1, which is not a choice:
+ * v1 Persons has been out of support since August 2026 and there is no v2
+ * Notes endpoint. docs/retiring-the-yii-app.md has the evidence.
+ */
+Schedule::command('clas:sync-pipedrive')
+    ->dailyAt('09:30')
+    ->withoutOverlapping()
+    ->onOneServer();

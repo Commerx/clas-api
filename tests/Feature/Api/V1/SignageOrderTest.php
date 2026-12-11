@@ -96,6 +96,10 @@ class SignageOrderTest extends TestCase
 
     protected function tearDown(): void
     {
+        // Each test here attaches a card; without this the sandbox
+        // customer accumulates one per run until Stripe refuses more.
+        $this->detachSandboxCards((int) $this->user->id);
+
         if (isset($this->landId)) {
             DB::table('land_signages')->where('land_id', $this->landId)->delete();
             DB::table('land')->where('land_id', $this->landId)->update($this->landBefore);

@@ -283,6 +283,39 @@ return [
         'renewal' => [
             'grace_days' => (int) env('RENEWAL_GRACE_DAYS', 7),
             'max_attempts' => (int) env('RENEWAL_MAX_ATTEMPTS', 2),
+
+            /*
+             * Which book the renewal scheduler selects, and which it may charge.
+             *
+             * Two switches, not one, and the order they are turned on is the
+             * whole handover plan:
+             *
+             * 1. `gateways` gains 'moneris'. The scheduler now *lists* the
+             *    Moneris rows it would take, and `--dry-run` can be diffed daily
+             *    against what the Yii cron actually charged. Nothing is charged
+             *    here, even on a real run, because of the second switch.
+             * 2. `charge_moneris` is set. This application takes the book over,
+             *    and the Yii cron must be switched off in the same breath or
+             *    subscribers are charged twice.
+             *
+             * Step 1 is safe in January. Step 2 belongs in the first week of
+             * February, when 11 renewals fall due rather than 32 — see
+             * docs/retiring-the-yii-app.md.
+             *
+             * The two selections will not produce identical lists, and that is
+             * the point of diffing them. The Yii cron charges on exactly two
+             * days — the expiry date, and seven days later — so a run it misses
+             * drops that attempt for good. This one takes any day inside the
+             * grace window where an attempt has not already been made, so it
+             * should be a superset, and every extra row should be one the old
+             * cron let slip.
+             */
+            'gateways' => array_values(array_filter(array_map(
+                'trim',
+                explode(',', (string) env('RENEWAL_GATEWAYS', 'stripe')),
+            ))),
+
+            'charge_moneris' => (bool) env('RENEWAL_CHARGE_MONERIS', false),
         ],
 
         /*

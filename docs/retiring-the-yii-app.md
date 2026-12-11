@@ -34,8 +34,8 @@ be settled and proven before then.
 | Expire stale pending requests | `RequestsController` + `ServicesController` | **done** — `clas:expire-requests`, 36h |
 | Owner request digest | `RequestsController` | **done** — inert until the Yii cron stops |
 | App-review emails after checkout | `ServicesController` | **done** — `clas:send-app-review-emails` |
-| Pipedrive sync | `RequestsController` | to do — see below |
-| **Moneris renewals** | `PaymentsController` | to do — see below |
+| Pipedrive sync | `RequestsController` | **done** — `clas:sync-pipedrive`, inert until a token is set |
+| **Moneris renewals** | `PaymentsController` | **charge path built**, selection gated — see below |
 
 Not moving:
 
@@ -98,7 +98,38 @@ the command dry-run first: it picks the rows and logs what it would charge,
 charging nothing. Run it daily beside the Yii cron through January and diff
 the two lists — that is 32 free comparisons before anything is at stake.
 
-This is Option C in `moneris-to-stripe-migration.md`, ~10h.
+This is Option C in `moneris-to-stripe-migration.md`. **Built, and gated
+behind two switches rather than one**, because selecting a row and charging
+it are different risks:
+
+| Switch | Effect |
+|---|---|
+| `RENEWAL_GATEWAYS=stripe,moneris` | the scheduler *lists* Moneris rows it would take |
+| `RENEWAL_CHARGE_MONERIS=true` | it may actually charge them |
+
+With the first on and the second off, `clas:renew-subscriptions --dry-run`
+produces the daily list to diff against what the Yii cron charged — and even
+a real run cannot take money from the old book. Turning the second on is the
+handover, and the Yii cron must stop in the same breath.
+
+`App\Services\Payments\MonerisVault` is the charge path: one `res_purchase_cc`
+POST, no SDK. It is deliberately **not** a `PaymentGateway` — that interface
+is about taking a card from a device and holding one, this spends a token the
+old application stored, and the whole class is meant to be deleted when the
+last Moneris subscriber lapses.
+
+**The two lists will not match, and that is the point of diffing them.** The
+Yii cron charges on exactly two days — `canProcessPaymentToday()` returns
+true only when today *equals* the expiration date, or *equals* that date plus
+seven. A run it misses drops that attempt permanently. This scheduler takes
+any day inside the grace window where an attempt has not already been
+recorded, so it should be a **superset**, and every extra row should be one
+the old cron let slip. Given the 363 overdue subscriptions already on record,
+expect extras.
+
+Still unverified, and not verifiable from code: **whether the Moneris store
+has an IP allowlist.** A new server is a new address. Confirm before the
+first live charge.
 
 ### Pipedrive
 
@@ -122,6 +153,23 @@ half the rate-limit tokens of v1.
 
 Worth confirming with Pipedrive directly whether Notes is coming to v2 before
 building against v1 deliberately.
+
+**Built.** `App\Services\PipedriveClient` addresses both versions — persons on
+v2, notes on v1 — and `App\Services\PipedriveSync` rebuilds the payload rather
+than copying it. That rebuild is the work: posting the old v1 body to v2 is
+accepted in parts and silently drops the rest, so a person would arrive with
+no address, no membership status and no subscription, and nothing would look
+wrong from this side. The test asserts the shape field by field.
+
+The token now travels in the `x-api-token` header instead of `?api_token=`,
+which kept a live credential in every URL — and therefore in every access log
+and error report that recorded one.
+
+**Rotate the token before switching this on.** The old integration hardcodes
+it at `commands/RequestsController.php`: it is in that repository, in its
+history, and on every machine with a clone. `PIPEDRIVE_API_TOKEN` is empty by
+default and the command says so and does nothing, so no deployment starts
+writing to a shared CRM by accident.
 
 ## Two bugs to fix rather than port
 

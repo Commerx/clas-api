@@ -24,6 +24,26 @@ use Tests\TestCase;
  */
 class StripeGatewayTest extends TestCase
 {
+    protected function tearDown(): void
+    {
+        /*
+         * Two tests here attach a card to the sandbox customer and nothing
+         * ever removed it, so one accumulated per test per run. In December
+         * 2026 the customer passed Stripe's cap and every Stripe-touching
+         * test in the suite began failing with "already has the maximum
+         * number of payment methods attached" — four thousand of them, and
+         * the only way out was deleting the customer.
+         */
+        try {
+            $this->detachSandboxCards((int) $this->fixtureUser()->id);
+        } catch (\Throwable) {
+            // fixtureUser() skips when the database is unreachable; a
+            // tidy-up must not turn that into a failure.
+        }
+
+        parent::tearDown();
+    }
+
     // ---- amounts -------------------------------------------------------
 
     /**

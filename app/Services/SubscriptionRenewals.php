@@ -106,10 +106,47 @@ class SubscriptionRenewals
     public function due(): array
     {
         $grace = (int) config('clas.subscriptions.renewal.grace_days');
+        $gateways = array_map('strtolower', (array) config('clas.subscriptions.renewal.gateways'));
+
+        $stripe = in_array('stripe', $gateways, true);
+        $moneris = in_array('moneris', $gateways, true);
+
+        if (! $stripe && ! $moneris) {
+            return [];
+        }
 
         return DB::table('user_subscription as us')
             ->join('user as u', 'u.id', '=', 'us.user_id')
-            ->where('us.gateway', 'stripe')
+            ->where(function ($group) use ($stripe, $moneris) {
+                if ($stripe) {
+                    $group->orWhere(function ($own) {
+                        $own->where('us.gateway', 'stripe')
+                            ->whereNotNull('us.stripe_payment_method_id');
+                    });
+                }
+
+                if ($moneris) {
+                    /*
+                     * The book the Yii cron still charges. NULL is the
+                     * legacy value — every row written before the gateway
+                     * column existed — and `auto_renew = 1` is what keeps
+                     * these apart from this API's own rows, which carry 0 by
+                     * the coexistence invariant.
+                     *
+                     * A row with no `data_key` has no card to spend and the
+                     * old cron skips it too.
+                     */
+                    $group->orWhere(function ($legacy) {
+                        $legacy->where(function ($gateway) {
+                            $gateway->whereNull('us.gateway')
+                                ->orWhere('us.gateway', 'moneris');
+                        })
+                            ->where('us.auto_renew', 1)
+                            ->whereNotNull('us.data_key')
+                            ->where('us.data_key', '<>', '');
+                    });
+                }
+            })
             ->where('us.status', 'Active')
             // Asked not to renew. `auto_renew` cannot carry this for a
             // Stripe row — it is 0 there by design — so cancellation has its
@@ -124,11 +161,11 @@ class SubscriptionRenewals
                 $active->whereNull('u.blocked_at')
                     ->orWhere('u.blocked_at', '<=', 0);
             })
-            ->whereNotNull('us.stripe_payment_method_id')
             ->get([
                 'us.subscription_id', 'us.user_id', 'us.subscription_type',
                 'us.expiration_date', 'us.subscription_amount', 'us.last_processed',
                 'us.stripe_customer_id', 'us.stripe_payment_method_id',
+                'us.gateway', 'us.data_key',
                 'u.email',
             ])
             ->all();
@@ -143,6 +180,31 @@ class SubscriptionRenewals
     {
         $type = (array) config('clas.subscriptions.types.'.$subscription->subscription_type);
         $amount = (string) ($type['amount'] ?? $subscription->subscription_amount);
+
+        /*
+         * Selecting a Moneris row and charging one are separate switches,
+         * and this is the second.
+         *
+         * Through the changeover the scheduler is meant to *list* what it
+         * would take from the old book so the two can be compared against
+         * what the Yii cron actually took — without either of them charging
+         * twice. Selection alone cannot do that safely: a real run would
+         * charge everything it selected.
+         *
+         * So a Moneris row is skipped here unless
+         * `clas.subscriptions.renewal.charge_moneris` is set, which is the
+         * deliberate act of taking the book over. Until then this is
+         * unreachable in a real run and the dry run still lists the rows.
+         */
+        if ($this->isMoneris($subscription) && ! config('clas.subscriptions.renewal.charge_moneris')) {
+            Log::info('Moneris renewal selected but not charged: charging is switched off.', [
+                'subscription_id' => $subscription->subscription_id,
+                'expiration_date' => $subscription->expiration_date,
+                'amount' => $amount,
+            ]);
+
+            return false;
+        }
 
         $card = new StoredCard(
             customerId: (string) $subscription->stripe_customer_id,
@@ -237,6 +299,19 @@ class SubscriptionRenewals
      * so it cannot drift from what actually happened, and so a second run of
      * the command on the same day sees the attempt the first one made.
      */
+    /**
+     * Whether this row belongs to the book the old cron still charges.
+     *
+     * NULL is the legacy value, not an unknown one: every subscription
+     * written before the gateway column existed is a Moneris row.
+     */
+    private function isMoneris(object $subscription): bool
+    {
+        $gateway = strtolower(trim((string) ($subscription->gateway ?? '')));
+
+        return $gateway === '' || $gateway === 'moneris';
+    }
+
     private function attemptsSoFar(object $subscription): int
     {
         return DB::table('subscription_transactions')
