@@ -75,6 +75,19 @@ class ResponseHygieneTest extends TestCase
     ];
 
     /**
+     * Routes guarded by the website's own key instead of a user token.
+     *
+     * These serve the pages a signed-out visitor sees. They are not public:
+     * auth.site rejects a caller without the key, and refuses everyone when
+     * no key is configured. They are listed separately so that adding one
+     * is a deliberate act, the same way PUBLIC_ROUTES is.
+     */
+    private const SITE_ROUTES = [
+        'v1/listings/public',           // the map, before sign-in
+        'v1/listings/public-detail',    // a property page, before sign-in
+    ];
+
+    /**
      * Every route must carry auth.token unless it is listed above. A route
      * added outside the guarded group is open, and nothing else would say so.
      */
@@ -96,7 +109,18 @@ class ResponseHygieneTest extends TestCase
                 continue;
             }
 
-            if (! in_array('auth.token', $route->gatherMiddleware(), true)) {
+            $middleware = $route->gatherMiddleware();
+
+            if (in_array($uri, self::SITE_ROUTES, true)) {
+                // Declared site routes still have to carry the site guard.
+                if (! in_array('auth.site', $middleware, true)) {
+                    $unguarded[] = implode('|', $route->methods()).' '.$uri;
+                }
+
+                continue;
+            }
+
+            if (! in_array('auth.token', $middleware, true)) {
                 $unguarded[] = implode('|', $route->methods()).' '.$uri;
             }
         }

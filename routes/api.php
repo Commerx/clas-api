@@ -104,6 +104,24 @@ Route::prefix('v1')->group(function () {
     Route::post('stripe/webhook', StripeWebhookController::class)
         ->middleware('throttle:120,1');
 
+    /*
+     * Browsing, for a visitor who has not signed in.
+     *
+     * The old site has never required an account to look at the map or open
+     * a property — its access filter guards only `request` — so these stay
+     * reachable without a user token. They are not open to the internet:
+     * auth.site is the website's own key, held server-side, and
+     * auth.identify recognises a visitor who is signed in so the answer
+     * matches what the app would give them.
+     *
+     * Listed in ResponseHygieneTest::SITE_ROUTES, which is what stops a
+     * route being unauthenticated by accident.
+     */
+    Route::middleware(['auth.site', 'auth.identify', 'throttle:120,1'])->group(function () {
+        Route::get('listings/public', [ListingsController::class, 'publicIndex']);
+        Route::get('listings/public-detail', [ListingsController::class, 'publicDetail']);
+    });
+
     Route::middleware('auth.token')->group(function () {
         Route::get('notifications/list', [NotificationsController::class, 'index']);
         Route::get('notifications/categories', [NotificationsController::class, 'categories']);

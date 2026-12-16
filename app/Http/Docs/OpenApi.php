@@ -480,6 +480,18 @@ MD;
                     'is_user_read' => ['type' => 'boolean'],
                     'is_owner_read' => ['type' => 'boolean'],
                     'requested_at' => ['type' => 'integer', 'description' => 'Unix timestamp.'],
+                    'landowner_comment' => [
+                        'type' => 'string',
+                        'nullable' => true,
+                        'description' => 'What the landowner said when they answered. '
+                            .'Most useful on a Declined request, where it is the reason.',
+                    ],
+                    'decision_at' => [
+                        'type' => 'integer',
+                        'nullable' => true,
+                        'description' => 'Unix timestamp of the landowner\'s answer; null while pending.',
+                    ],
+                    'people_count' => ['type' => 'integer', 'nullable' => true],
                     'land_id' => ['type' => 'integer'],
                     'land_name' => ['type' => 'string', 'nullable' => true],
                     'photos' => ['type' => 'array', 'items' => ['type' => 'string']],
@@ -773,6 +785,33 @@ MD;
                 'parameters' => self::listingParams(),
                 'responses' => self::ok('Listing summaries, newest first.',
                     self::itemsOf('#/components/schemas/ListingSummary')) + $authFailures,
+            ]],
+
+            '/v1/listings/public' => ['get' => [
+                'tags' => ['Listings'],
+                'summary' => 'Listings for a signed-out visitor',
+                'description' => 'The same rows as /v1/listings/all, for the website to '
+                    .'show before anyone signs in. Authenticated by the website\'s own '
+                    .'key (X-Clas-Site-Key) rather than a user token; a user token sent '
+                    .'alongside it is honoured, so a signed-in visitor gets their own answer.',
+                'parameters' => self::listingParams(),
+                'responses' => self::ok('Listing summaries, newest first.',
+                    self::itemsOf('#/components/schemas/ListingSummary')) + $authFailures,
+            ]],
+
+            '/v1/listings/public-detail' => ['get' => [
+                'tags' => ['Listings'],
+                'summary' => 'One listing, for a signed-out visitor',
+                'description' => 'As /v1/listings/detail, but only for a listing whose '
+                    .'visibility_status is public, and contact_email and contact_phone '
+                    .'are withheld unless the caller is identified. has_public_contact '
+                    .'says whether the landowner published a contact, which is what '
+                    .'decides the wording of the request button.',
+                'parameters' => [self::param('id', 'integer', 'Land id.', true)],
+                'responses' => self::ok('Every public column, plus has_public_contact.', [
+                    'type' => 'object',
+                    'properties' => ['item' => ['$ref' => '#/components/schemas/ListingWithGeometry']],
+                ]) + $withNotFound,
             ]],
 
             '/v1/listings/geofence-listings' => ['get' => [

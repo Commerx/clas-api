@@ -76,11 +76,19 @@ class ListingRow
     }
 
     /**
-     * Both columns hold a JSON array of {key, value} objects, where value is a
-     * pipe-joined list of "lat,lng" pairs. A handful of rows hold the string
-     * 'null' or raw pipe-delimited text instead; those yield an empty array
-     * rather than an error. The old code raised a 500 on the first of those,
-     * which took out any geofence page of 13 rows or more.
+     * Both columns hold boundary rings: a pipe-joined list of "lat,lng"
+     * pairs, wrapped in a JSON array of {key, value} objects.
+     *
+     * Not all of them. 49 of the 109 listings with an `area` hold the
+     * pipe-joined string on its own, with no JSON around it — so nearly
+     * half, not the "handful" this was once written for. Those were
+     * returning an empty array, which is why a property with a boundary
+     * drawn on it showed none: the shape was in the column and the API
+     * dropped it. They are read here as a single unnamed ring.
+     *
+     * Anything else — the string 'null', junk — still yields an empty array
+     * rather than an error. The old code raised a 500 on the first of
+     * those, which took out any geofence page of 13 rows or more.
      */
     public static function geometry(mixed $raw): array
     {
@@ -90,14 +98,42 @@ class ListingRow
 
         $decoded = json_decode((string) $raw, true);
 
-        if (json_last_error() !== JSON_ERROR_NONE || ! is_array($decoded)) {
+        if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+            return array_values(array_filter(
+                $decoded,
+                fn ($entry) => is_array($entry) && array_key_exists('value', $entry)
+            ));
+        }
+
+        /*
+         * Bare pipe-joined coordinates, with '=' between rings when the
+         * listing has more than one — the separator the old site's map
+         * splits on before it builds its polygon paths. Four rows use it,
+         * and reading them as a single ring would join one ring's last
+         * corner to the next ring's first and draw a shape the landowner
+         * never marked out.
+         *
+         * A comma is required as well as a pipe, so that a stray word with
+         * a pipe in it is not read as a ring; `key` is null because these
+         * rows never carried one.
+         */
+        $text = trim((string) $raw);
+
+        if (! str_contains($text, '|') || ! str_contains($text, ',')) {
             return [];
         }
 
-        return array_values(array_filter(
-            $decoded,
-            fn ($entry) => is_array($entry) && array_key_exists('value', $entry)
-        ));
+        $rings = [];
+
+        foreach (explode('=', $text) as $ring) {
+            $ring = trim($ring);
+
+            if ($ring !== '' && str_contains($ring, ',')) {
+                $rings[] = ['key' => null, 'value' => $ring];
+            }
+        }
+
+        return $rings;
     }
 
     /**

@@ -10,6 +10,13 @@
  */
 
 return [
+    /*
+     * The website's own key, for the pages it serves to signed-out
+     * visitors. Server-side only: it never reaches a browser. Unset means
+     * the guest browsing endpoints refuse every caller.
+     */
+    'site_key' => env('CLAS_SITE_KEY', ''),
+
 
     /*
      * Where the Yii application still lives.

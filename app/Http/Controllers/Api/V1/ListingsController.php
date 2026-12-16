@@ -83,6 +83,77 @@ class ListingsController extends Controller
         return $this->listing($request, $query, self::SUMMARY_COLUMNS, withGeometry: false);
     }
 
+    /**
+     * The map and the property page as a signed-out visitor sees them.
+     *
+     * The old site shows both to anyone: its access filter guards only
+     * `request`, so browsing has never needed an account, and the rebuilt
+     * site has to match that. These are separate from `all` and `detail`
+     * because what they return is narrower, not because the data differs:
+     * an anonymous caller does not get landowners' contact details.
+     *
+     * Guarded by auth.site (the website's own key, server-side only) and
+     * auth.identify, so a visitor who *is* signed in is recognised and gets
+     * the same answer the app would give them.
+     */
+    public function publicIndex(Request $request): JsonResponse
+    {
+        $query = $this->summaryQuery($request)
+            ->where('land.active', 'Y')
+            ->where('land.visibility_status', 'public');
+
+        return $this->listing(
+            $request,
+            $query,
+            self::SUMMARY_COLUMNS,
+            withGeometry: false,
+            rememberPosition: false,
+        );
+    }
+
+    public function publicDetail(Request $request): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'id' => ['required', 'integer'],
+        ]);
+
+        if ($validator->fails()) {
+            return ApiResponse::invalid($validator->errors()->toArray());
+        }
+
+        $caller = $request->attributes->get('api_user');
+
+        $item = $this->listingPayload(
+            (int) $request->input('id'),
+            $caller === null ? 0 : (int) $caller->id,
+        );
+
+        /*
+         * listingPayload checks `active` but not `visibility_status`. On this
+         * route that matters: it is the one an anonymous caller can reach, so
+         * a listing its owner has taken off the map must not answer here.
+         */
+        if ($item === null || ($item['visibility_status'] ?? null) !== 'public') {
+            return ApiResponse::notFound('No such listing.');
+        }
+
+        /*
+         * Imported listings sometimes carry a contact the landowner has
+         * published themselves, and the old site offers it in the request
+         * form. Whether there is one decides what the button says, so the
+         * flag is public; the address and number are not.
+         */
+        $item['has_public_contact'] = ($item['source'] ?? '') !== ''
+            && (! empty($item['contact_email']) || ! empty($item['contact_phone']));
+
+        if ($caller === null) {
+            $item['contact_email'] = null;
+            $item['contact_phone'] = null;
+        }
+
+        return ApiResponse::data(['item' => $item]);
+    }
+
     public function geofenceListings(Request $request): JsonResponse
     {
         $query = $this->summaryQuery($request)
@@ -428,11 +499,17 @@ class ListingsController extends Controller
 
         $item = ListingRow::format((array) $row, KeyFeature::activeOrdered(), withGeometry: true);
 
-        // Only First Nations listings with a published KML get a URL.
+        /*
+         * Only First Nations listings with a published KML get a URL.
+         *
+         * The file is served out of the old site's web root, so the URL is
+         * built from `legacy_web_url` and not from this API's own `app.url`,
+         * which does not serve /uploads at all.
+         */
         $item['kml_url'] = ($item['kml_file_exists'] ?? false)
             && ! empty($item['fn_land_code'])
             && ($item['is_first_nations'] ?? false)
-                ? rtrim(config('app.url'), '/').'/uploads/kml/'.$item['fn_land_code'].'.kml'
+                ? rtrim((string) config('clas.legacy_web_url'), '/').'/uploads/kml/'.$item['fn_land_code'].'.kml'
                 : null;
 
         $item['is_subscribed'] = DB::table('land_notification_subscriptions')
@@ -598,8 +675,17 @@ class ListingsController extends Controller
         array $columns,
         bool $withGeometry,
         bool $paginate = true,
+        bool $rememberPosition = true,
     ): JsonResponse {
-        $this->rememberUserPosition($request);
+        /*
+         * The guest route has no caller to remember a position for, and a
+         * signed-in visitor browsing the website must not have their stored
+         * position moved by it either: that position is what their alerts
+         * are matched against.
+         */
+        if ($rememberPosition) {
+            $this->rememberUserPosition($request);
+        }
 
         $query->select(array_merge($columns, in_array('land.land_id', $columns, true)
             && ! in_array('land.fn_land_code', $columns, true)

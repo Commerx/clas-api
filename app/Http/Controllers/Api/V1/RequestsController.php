@@ -75,11 +75,26 @@ class RequestsController extends Controller
         'land.fireban_status_id',
     ];
 
+    /**
+     * The summary columns, shared by every list of requests.
+     *
+     * `landowner_comment` is here rather than on the detail endpoint alone
+     * because a decline without its reason is the one thing a requester
+     * most wants from this list, and fetching each row again to find it
+     * would be a request per card. Both sides of a booking are entitled to
+     * it: the landowner wrote it, and it was written to the requester.
+     *
+     * `decision_at` comes with it, so an answer can be dated, and
+     * `people_count` because a party size belongs in any summary of a
+     * booking — a landowner's list needs it as much as a requester's.
+     */
     private const REQUEST_COLUMNS = [
         'requests.request_id', 'requests.request_date', 'requests.status',
         'requests.reason', 'requests.checkedin_datetime',
         'requests.checkedout_datetime', 'requests.is_user_read',
         'requests.is_owner_read', 'requests.requested_at',
+        'requests.landowner_comment', 'requests.decision_at',
+        'requests.people_count',
     ];
 
     /**
