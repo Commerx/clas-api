@@ -488,6 +488,11 @@ before the secret is configured are redelivered rather than lost.
 The emails this API sends still depend on that site for one thing, and it is
 worth stating as a requirement rather than leaving it in somebody's memory.
 
+These files have since been copied into the new website's `public/`, so the
+paths resolve there — see `docs/legacy-host-audit.md`. The requirement below
+stands regardless: they must not be removed or renamed when the site is
+restyled.
+
 **These five URLs must keep working**, exactly as they are:
 
 ```

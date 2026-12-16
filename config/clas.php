@@ -28,6 +28,16 @@ return [
      */
     'legacy_web_url' => env('LEGACY_WEB_URL', 'https://canadianlandaccess.com'),
 
+    /*
+     * Where the public website lives.
+     *
+     * Distinct from `legacy_web_url` above, which has to keep pointing at
+     * the Yii application for as long as it serves the confirmation and
+     * password reset pages. This one is the Next.js site, and it is where
+     * the converted boundary files are served from.
+     */
+    'web_url' => env('WEB_URL', 'https://canadianlandaccess.com'),
+
     /* Who hears about a reported issue, beyond the admin address. */
     'issue_notify_emails' => array_filter(explode(',', (string) env('ISSUE_NOTIFY_EMAILS', ''))),
 
@@ -667,18 +677,27 @@ return [
     /*
      * Where listing photos live.
      *
-     * The app is given bare file names and builds its own URLs, so a photo
-     * uploaded through this API has to land where the application serving
-     * those URLs can find it. Today that is the old Yii app's document root,
-     * which this API writes into directly — the two run on the same host.
+     * Writing and reading are two questions, so they are two settings.
      *
-     * This needs settling before the new API moves to its own subdomain: a
-     * shared volume, an object store with a new base URL the app is told
-     * about, or serving photos from this application. Until then the path is
-     * configuration rather than a constant, so moving it is one env change.
+     * `photos_disk` is where an upload is written: a filesystem disk, defined
+     * in `config/filesystems.php`, so moving the photos to an object store is
+     * a disk swap and not a change in this application. `photos_url` is where
+     * clients read them back from, which the API puts into every response so
+     * no client assembles a path of its own.
+     *
+     * Only by accident are those the same place today — the old Yii app's
+     * document root, which this API writes into directly because the two run
+     * on one host. That ends when this API moves to its own subdomain, which
+     * is planned. On the day the photos move, these two values change and
+     * nothing else does.
      */
     'uploads' => [
-        'photos_path' => env('PHOTOS_PATH', 'D:/laragon/www/clas/web/uploads/photos'),
+        'photos_disk' => env('PHOTOS_DISK', 'photos'),
+
+        'photos_url' => env(
+            'PHOTOS_URL',
+            rtrim((string) env('LEGACY_WEB_URL', 'https://canadianlandaccess.com'), '/').'/uploads/photos',
+        ),
 
         /* What a photo may be. The old endpoint checked neither. */
         'photo_max_bytes' => (int) env('PHOTO_MAX_BYTES', 10 * 1024 * 1024),

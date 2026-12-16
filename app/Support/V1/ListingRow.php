@@ -55,7 +55,7 @@ class ListingRow
 
         if (array_key_exists('photos', $row)) {
             // GROUP_CONCAT gives one comma-joined string, or null for none.
-            $row['photos'] = self::photos($row['photos']);
+            $row['photos'] = self::photos($row['photos'], (int) ($row['land_id'] ?? 0));
         }
 
         if (! $withGeometry) {
@@ -204,11 +204,22 @@ class ListingRow
         return $row;
     }
 
-    /** GROUP_CONCAT gives one comma-joined string, or null for none. */
-    public static function photos(mixed $raw): array
+    /**
+     * GROUP_CONCAT gives one comma-joined string, or null for none.
+     *
+     * Each name becomes a small object carrying the name and the URLs for
+     * its three sizes, so no client has to know how a photo path is spelled.
+     * See `PhotoUrl` for why that moved in here.
+     */
+    public static function photos(mixed $raw, int $landId = 0): array
     {
-        return $raw === null || $raw === ''
-            ? []
-            : explode(',', (string) $raw);
+        if ($raw === null || $raw === '') {
+            return [];
+        }
+
+        return array_values(array_map(
+            fn (string $name) => PhotoUrl::for($landId, $name),
+            array_filter(explode(',', (string) $raw), fn ($name) => $name !== ''),
+        ));
     }
 }

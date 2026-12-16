@@ -131,13 +131,16 @@ class ManagedListingRow
     /** A photo row, with the derived names the app expects beside it. */
     public static function photo(object $photo): array
     {
+        $landId = (int) $photo->land_id;
+
         return [
             'photo_id' => (int) $photo->photo_id,
-            'land_id' => (int) $photo->land_id,
+            'land_id' => $landId,
+            // Kept: deleting a photo identifies it by name, not by URL.
             'photo_name' => $photo->photo_name,
             'is_titlephoto' => $photo->is_titlephoto,
             'size' => (int) $photo->size,
             'type' => $photo->type,
-        ];
+        ] + PhotoUrl::urls($landId, (string) $photo->photo_name);
     }
 }

@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 
 /**
@@ -32,6 +34,13 @@ use RuntimeException;
  * Here: the upload must be a real image of an allowed type, the extension
  * comes from what the bytes actually are rather than from the name, the size
  * is capped, and nothing is written until all of that holds.
+ *
+ * Everything is written through a filesystem disk rather than to a path. The
+ * photos sit in the old site's document root today, which works only because
+ * the two applications share a host; when they move to an object store it is
+ * `PHOTOS_DISK` that changes and nothing here. The derived sizes are made in
+ * memory for the same reason — GD can only read and write local paths, and on
+ * a remote disk there are none.
  */
 class ListingPhotos
 {
@@ -73,19 +82,21 @@ class ListingPhotos
             throw new RuntimeException('That file is not an image this API accepts.');
         }
 
-        $directory = $this->directory($landId);
-
-        if (! is_dir($directory) && ! mkdir($directory, 0o755, true) && ! is_dir($directory)) {
-            throw new RuntimeException('The photo could not be stored.');
-        }
-
         $name = bin2hex(random_bytes(16)).'.'.$extension;
+        $source = (string) $file->getRealPath();
+        $original = @file_get_contents($source);
 
-        if (! $file->move($directory, $name)) {
+        if ($original === false) {
             throw new RuntimeException('The photo could not be stored.');
         }
 
-        $this->writeDerivedSizes($directory.'/'.$name, $directory, $name, $info[2]);
+        if ($this->disk()->put($this->path($landId, $name), $original) === false) {
+            throw new RuntimeException('The photo could not be stored.');
+        }
+
+        // After the original is safely stored: a failure deriving the sizes
+        // leaves it in place rather than losing the upload.
+        $this->writeDerivedSizes($source, $landId, $name, $info[2]);
 
         return ['name' => $name, 'type' => $info['mime'], 'size' => $size];
     }
@@ -100,31 +111,35 @@ class ListingPhotos
      */
     public function remove(string $photoName, int $landId): void
     {
-        $directory = $this->directory($landId);
-
         foreach (array_merge([''], array_keys((array) config('clas.uploads.photo_sizes'))) as $prefix) {
-            $path = $directory.'/'.$prefix.$photoName;
-
-            if (is_file($path)) {
-                @unlink($path);
-            }
+            // `delete` reports false for a file that was not there, which is
+            // not a failure: the row is the thing being removed.
+            $this->disk()->delete($this->path($landId, $prefix.$photoName));
         }
     }
 
-    private function directory(int $landId): string
+    private function disk(): Filesystem
     {
-        return rtrim((string) config('clas.uploads.photos_path'), '/\\').'/'.$landId;
+        return Storage::disk((string) config('clas.uploads.photos_disk'));
+    }
+
+    /** Photos are grouped by listing, as every client's URLs expect. */
+    private function path(int $landId, string $file): string
+    {
+        return $landId.'/'.$file;
     }
 
     /**
      * The list and detail sizes the app expects beside each original.
      *
      * GD rather than a library, because this is the only image work in the
-     * application. A failure here leaves the original in place and is not
+     * application. No `imagedestroy` calls: they are deprecated as of PHP
+     * 8.5 and have done nothing since 8.0, when GD images became objects
+     * that the garbage collector frees. A failure here leaves the original in place and is not
      * reported: the app falls back to the original, which is what the old
      * behaviour amounted to whenever Imagine could not read the file.
      */
-    private function writeDerivedSizes(string $source, string $directory, string $name, int $type): void
+    private function writeDerivedSizes(string $source, int $landId, string $name, int $type): void
     {
         $image = match ($type) {
             IMAGETYPE_JPEG => @imagecreatefromjpeg($source),
@@ -156,22 +171,35 @@ class ListingPhotos
                 continue;
             }
 
-            $this->write($scaled, $directory.'/'.$prefix.$name, $type);
-            imagedestroy($scaled);
-        }
+            $bytes = $this->encode($scaled, $type);
 
-        imagedestroy($image);
+            if ($bytes !== null) {
+                $this->disk()->put($this->path($landId, $prefix.$name), $bytes);
+            }
+        }
     }
 
-    /** Written in the original's format, since the name keeps its extension. */
-    private function write(\GdImage $image, string $path, int $type): void
+    /**
+     * The encoded image, in the original's format since the name keeps its
+     * extension, or null if GD could not encode it.
+     *
+     * Captured from the output buffer rather than written to a path: the
+     * disk may not be a local one, and GD's writers only take paths.
+     */
+    private function encode(\GdImage $image, int $type): ?string
     {
-        match ($type) {
-            IMAGETYPE_JPEG => @imagejpeg($image, $path, 90),
-            IMAGETYPE_PNG => @imagepng($image, $path),
-            IMAGETYPE_GIF => @imagegif($image, $path),
-            IMAGETYPE_WEBP => @imagewebp($image, $path, 90),
-            default => null,
+        ob_start();
+
+        $written = match ($type) {
+            IMAGETYPE_JPEG => @imagejpeg($image, null, 90),
+            IMAGETYPE_PNG => @imagepng($image),
+            IMAGETYPE_GIF => @imagegif($image),
+            IMAGETYPE_WEBP => @imagewebp($image, null, 90),
+            default => false,
         };
+
+        $bytes = (string) ob_get_clean();
+
+        return $written && $bytes !== '' ? $bytes : null;
     }
 }

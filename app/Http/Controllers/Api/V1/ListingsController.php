@@ -500,17 +500,36 @@ class ListingsController extends Controller
         $item = ListingRow::format((array) $row, KeyFeature::activeOrdered(), withGeometry: true);
 
         /*
-         * Only First Nations listings with a published KML get a URL.
+         * Where this listing's published boundary can be read, as GeoJSON.
          *
-         * The file is served out of the old site's web root, so the URL is
-         * built from `legacy_web_url` and not from this API's own `app.url`,
-         * which does not serve /uploads at all.
+         * Two sources end up here. First Nations listings have a KML file
+         * named for their land code; Alberta grazing lands have GeoJSON
+         * named for their parcel code, which for that source is the
+         * listing's own name — GRL000001 and so on.
+         *
+         * Both are converted ahead of time and served by the website, which
+         * is why this is built from `web_url`. The originals live in the Yii
+         * web root, and at the cutover that hostname becomes the new site
+         * with none of those files on it, so anything reading them directly
+         * stops working that day.
+         *
+         * The file may not be there: only 29 of the 5,764 grazing listings
+         * have one and nothing in the database says which, so a 404 means
+         * "no boundary" rather than an error.
          */
-        $item['kml_url'] = ($item['kml_file_exists'] ?? false)
-            && ! empty($item['fn_land_code'])
-            && ($item['is_first_nations'] ?? false)
-                ? rtrim((string) config('clas.legacy_web_url'), '/').'/uploads/kml/'.$item['fn_land_code'].'.kml'
-                : null;
+        $code = match (true) {
+            ($item['is_first_nations'] ?? false)
+                && ($item['kml_file_exists'] ?? false)
+                && ! empty($item['fn_land_code']) => ['fn', (string) $item['fn_land_code']],
+            ($item['source'] ?? null) === 'GrazingLandsAB'
+                && ! empty($item['land_name']) => ['grazing', (string) $item['land_name']],
+            default => null,
+        };
+
+        $item['boundary_url'] = $code === null
+            ? null
+            : rtrim((string) config('clas.web_url'), '/')
+                .'/map/'.$code[0].'/'.rawurlencode($code[1]).'.geojson';
 
         $item['is_subscribed'] = DB::table('land_notification_subscriptions')
             ->where('land_id', $item['land_id'])

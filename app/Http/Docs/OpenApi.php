@@ -264,7 +264,9 @@ These are deliberate, and are why a new app build is needed.
 * **`features` returns the listing's features**, each with `id`, `name` and
   `parent_id`. The old implementation compared list positions against ids and
   returned almost nothing.
-* **`photos` is an array**, not a comma-joined string.
+* **`photos` is an array of objects**, not a comma-joined string, and each
+  one carries the URLs for its three sizes. Clients no longer build photo
+  paths, so the photos can move without a client release.
 * **Auth failures are 401 with one message.** The old API answered 200 and used
   three different strings depending on the endpoint.
 * **Geometry fields are always arrays.** The old API returned `""`, `null` or a
@@ -418,17 +420,33 @@ MD;
                     'created_at' => ['type' => 'string', 'format' => 'date-time'],
                 ],
             ],
+            'ListingPhotoUrls' => [
+                'type' => 'object',
+                'description' => 'A listing photo. Replaces the bare file name the listing '
+                    .'endpoints used to return: the API now builds the URLs, so clients do '
+                    .'not assemble paths and the photos can move without a client release.',
+                'properties' => [
+                    'name' => ['type' => 'string'],
+                    'thumbnail_url' => ['type' => 'string', 'description' => 'The list_ size, 400x200.'],
+                    'url' => ['type' => 'string', 'description' => 'The detail_ size, 800x400.'],
+                    'original_url' => ['type' => 'string', 'description' => 'The upload as it came in.'],
+                ],
+            ],
             'ListingPhoto' => [
                 'type' => 'object',
                 'properties' => [
                     'photo_id' => ['type' => 'integer'],
                     'land_id' => ['type' => 'integer'],
                     'photo_name' => ['type' => 'string',
-                        'description' => 'The file name. The app builds its own URL from it, '
-                            .'and the list_ and detail_ sizes sit beside it under the same name.'],
+                        'description' => 'The file name, which is how delete-photos identifies '
+                            .'a photo. Use the URLs below to fetch it rather than building '
+                            .'a path from this.'],
                     'is_titlephoto' => ['type' => 'string', 'enum' => ['Y', 'N']],
                     'size' => ['type' => 'integer'],
                     'type' => ['type' => 'string'],
+                    'thumbnail_url' => ['type' => 'string', 'description' => 'The list_ size, 400x200.'],
+                    'url' => ['type' => 'string', 'description' => 'The detail_ size, 800x400.'],
+                    'original_url' => ['type' => 'string', 'description' => 'The upload as it came in.'],
                 ],
             ],
             'Feature' => [
@@ -494,7 +512,8 @@ MD;
                     'people_count' => ['type' => 'integer', 'nullable' => true],
                     'land_id' => ['type' => 'integer'],
                     'land_name' => ['type' => 'string', 'nullable' => true],
-                    'photos' => ['type' => 'array', 'items' => ['type' => 'string']],
+                    'photos' => ['type' => 'array',
+                        'items' => ['$ref' => '#/components/schemas/ListingPhotoUrls']],
                     'area' => ['type' => 'array', 'items' => ['$ref' => '#/components/schemas/GeometryEntry']],
                     'points' => ['type' => 'array', 'items' => ['$ref' => '#/components/schemas/GeometryEntry']],
                 ],
@@ -514,7 +533,8 @@ MD;
                     'is_first_nations' => ['type' => 'boolean'],
                     'is_open_property' => ['type' => 'boolean'],
                     'fireban_status_id' => ['type' => 'integer'],
-                    'photos' => ['type' => 'array', 'items' => ['type' => 'string']],
+                    'photos' => ['type' => 'array',
+                        'items' => ['$ref' => '#/components/schemas/ListingPhotoUrls']],
                     'features' => ['type' => 'array', 'items' => ['$ref' => '#/components/schemas/Feature']],
                 ],
             ],
@@ -847,7 +867,10 @@ MD;
                 'tags' => ['Listings'],
                 'summary' => 'One listing in full',
                 'parameters' => [self::param('id', 'integer', 'Land id.', true)],
-                'responses' => self::ok('Every column, plus features, photos, geometry, kml_url and is_subscribed.', [
+                'responses' => self::ok('Every column, plus features, photos, geometry, is_subscribed, and '
+                    .'boundary_url: where this listing\'s published boundary is served '
+                    .'as GeoJSON, or null when nothing is published. The file may still '
+                    .'be absent, which means no boundary. Replaces kml_url, removed.', [
                     'type' => 'object',
                     'properties' => ['item' => ['$ref' => '#/components/schemas/ListingWithGeometry']],
                 ]) + $withNotFound,

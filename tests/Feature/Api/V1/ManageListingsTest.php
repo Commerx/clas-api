@@ -6,8 +6,8 @@ use App\Mail\ManagerInvited;
 use App\Support\V1\FeatureList;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 /**
@@ -20,6 +20,8 @@ use Tests\TestCase;
  */
 class ManageListingsTest extends TestCase
 {
+    private const PHOTO_DISK = 'photos-under-test';
+
     private object $user;
 
     private int $landId;
@@ -30,7 +32,6 @@ class ManageListingsTest extends TestCase
 
     private int $otherUserId;
 
-    private string $photoRoot;
 
     protected function setUp(): void
     {
@@ -74,8 +75,10 @@ class ManageListingsTest extends TestCase
             ->whereNull('blocked_at')
             ->value('id');
 
-        $this->photoRoot = storage_path('framework/testing/photos-'.getmypid());
-        config(['clas.uploads.photos_path' => $this->photoRoot]);
+        // A disk of its own, so nothing touches the real photo store and
+        // the assertions read it the same way the service writes it.
+        Storage::fake(self::PHOTO_DISK);
+        config(['clas.uploads.photos_disk' => self::PHOTO_DISK]);
 
         $this->clearFixtureRows();
 
@@ -87,10 +90,6 @@ class ManageListingsTest extends TestCase
         if (isset($this->landId)) {
             $this->clearFixtureRows();
             DB::table('land')->where('land_id', $this->landId)->update($this->landBefore);
-        }
-
-        if (isset($this->photoRoot) && is_dir($this->photoRoot)) {
-            File::deleteDirectory($this->photoRoot);
         }
 
         parent::tearDown();
@@ -308,6 +307,80 @@ class ManageListingsTest extends TestCase
     }
 
     /**
+     * All three sizes are written, and written through the disk.
+     *
+     * The derived sizes used to be handed a path for GD to write to. They
+     * are now encoded in memory and put through the disk, because an object
+     * store has no path to hand it — so this is the test that says the
+     * rewrite still produces a thumbnail at all.
+     */
+    public function test_an_upload_writes_the_original_and_both_derived_sizes(): void
+    {
+        $name = $this->postJson('/v1/manage-listings/upload-photos', [
+            'token' => $this->token(),
+            'id' => $this->landId,
+            'image' => UploadedFile::fake()->createWithContent('photo.png', $this->pngBytes()),
+        ])->assertStatus(201)->json('data.item.photo_name');
+
+        $this->assertEqualsCanonicalizing(
+            [$name, 'list_'.$name, 'detail_'.$name],
+            $this->storedFiles(),
+            'The original and both derived sizes are stored beside each other.',
+        );
+
+        foreach (['list_', 'detail_'] as $prefix) {
+            $bytes = Storage::disk(self::PHOTO_DISK)->get($this->landId.'/'.$prefix.$name);
+
+            $this->assertNotEmpty($bytes, $prefix.' was stored but is empty.');
+            $this->assertNotFalse(@imagecreatefromstring((string) $bytes),
+                $prefix.' is not a readable image — the in-memory encode produced junk.');
+        }
+    }
+
+    /** Deleting a photo takes all three sizes off the disk with it. */
+    public function test_deleting_a_photo_removes_every_size(): void
+    {
+        $item = $this->postJson('/v1/manage-listings/upload-photos', [
+            'token' => $this->token(),
+            'id' => $this->landId,
+            'image' => UploadedFile::fake()->createWithContent('photo.png', $this->pngBytes()),
+        ])->assertStatus(201)->json('data.item');
+
+        $this->assertCount(3, $this->storedFiles());
+
+        $this->postJson('/v1/manage-listings/delete-photos', [
+            'token' => $this->token(),
+            'id' => $this->landId,
+            'photo_id' => $item['photo_id'],
+        ])->assertStatus(200);
+
+        $this->assertSame([], $this->storedFiles(),
+            'The original and both derived sizes go with the row.');
+    }
+
+    /**
+     * The disk is the only thing deciding where a photo is written.
+     *
+     * This is what makes moving the photos to an object store a
+     * configuration change: if it ever fails, something writes to a path of
+     * its own and the move will not be one.
+     */
+    public function test_photos_are_written_to_whichever_disk_is_configured(): void
+    {
+        Storage::fake('photos-somewhere-else');
+        config(['clas.uploads.photos_disk' => 'photos-somewhere-else']);
+
+        $name = $this->postJson('/v1/manage-listings/upload-photos', [
+            'token' => $this->token(),
+            'id' => $this->landId,
+            'image' => UploadedFile::fake()->createWithContent('photo.png', $this->pngBytes()),
+        ])->assertStatus(201)->json('data.item.photo_name');
+
+        Storage::disk('photos-somewhere-else')->assertExists($this->landId.'/'.$name);
+        Storage::disk(self::PHOTO_DISK)->assertMissing($this->landId.'/'.$name);
+    }
+
+    /**
      * A photo row goes even when its file does not.
      *
      * The old endpoint refused to delete the row when the original was
@@ -448,15 +521,19 @@ class ManageListingsTest extends TestCase
         return (string) ob_get_clean();
     }
 
-    /** @return list<string> */
+    /**
+     * The file names stored for this listing, whatever the disk is.
+     *
+     * Read through the disk rather than off the filesystem: the service
+     * writes through one, and an object store has no directory to scan.
+     *
+     * @return list<string>
+     */
     private function storedFiles(): array
     {
-        $directory = $this->photoRoot.'/'.$this->landId;
-
-        if (! is_dir($directory)) {
-            return [];
-        }
-
-        return array_values(array_diff(scandir($directory), ['.', '..']));
+        return array_values(array_map(
+            fn (string $path) => basename($path),
+            Storage::disk(self::PHOTO_DISK)->files((string) $this->landId),
+        ));
     }
 }
