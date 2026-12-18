@@ -101,6 +101,43 @@ class BookingNotificationTest extends TestCase
             fn ($mail) => $mail->decision === 'declined');
     }
 
+    /**
+     * The landowner's comment is saved, and reaches the visitor.
+     *
+     * The column has been written by the web application for years and the
+     * decided-email template renders it, but this API never saved it, so
+     * every email it sent carried an empty comment block.
+     */
+    public function test_a_decision_saves_the_landowner_comment_and_mails_it(): void
+    {
+        $comment = 'Gate code is 4821. Park by the north fence.';
+
+        $this->post('/v1/requests/accept', $this->body() + [
+            'landowner_comment' => '  '.$comment.'  ',
+        ])->assertOk();
+
+        $this->assertSame($comment, DB::table('requests')
+            ->where('request_id', $this->requestId)
+            ->value('landowner_comment'), 'Saved, and trimmed.');
+
+        Mail::assertSent(RequestDecided::class,
+            fn ($mail) => $mail->request->landowner_comment === $comment);
+    }
+
+    /** A later decision with no comment leaves the first one's in place. */
+    public function test_deciding_again_without_a_comment_keeps_the_existing_one(): void
+    {
+        $this->post('/v1/requests/accept', $this->body() + [
+            'landowner_comment' => 'Come on Saturday instead.',
+        ])->assertOk();
+
+        $this->post('/v1/requests/decline', $this->body())->assertOk();
+
+        $this->assertSame('Come on Saturday instead.', DB::table('requests')
+            ->where('request_id', $this->requestId)
+            ->value('landowner_comment'));
+    }
+
     public function test_cancelling_notifies_the_owner(): void
     {
         $this->post('/v1/requests/cancel', $this->body())->assertOk();

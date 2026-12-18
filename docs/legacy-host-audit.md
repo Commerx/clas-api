@@ -22,9 +22,9 @@ have been taken out of its way.
 converted to GeoJSON ahead of time and served by the website itself, and the
 API returns `boundary_url` instead. `kml_url` has been removed.
 
-**App developer:** read `boundary_url`. See
-`clas-website/docs/app-boundary-url-change.md`. This is a breaking change
-and it lands when this API deploys, not at the cutover.
+**App developer:** read `boundary_url`. See `docs/app-api-changes.md`, which
+is written to be forwarded as it stands. This is a breaking change and it
+lands when this API deploys, not at the cutover.
 
 ## 2. Email images — fixed, but needs to stay fixed
 
@@ -115,6 +115,18 @@ reject it, so that line comes out and the bucket gets a policy instead. And
 R2 and MinIO both need `PHOTOS_S3_ENDPOINT`, MinIO also
 `PHOTOS_S3_PATH_STYLE=true`.
 
+**Deferred, 16 December 2026.** Suresh's call, and nothing is blocked by it:
+the clients read URLs and the writes go through a disk, so the answer is two
+environment values whenever it is wanted.
+
+One deadline to keep in view. Photos keep working for exactly as long as
+something serves them at `PHOTOS_URL`, which today is the Yii host under its
+current name. **The cutover takes that name away.** So either the files move
+before cutover, or the old box keeps a hostname of its own and `PHOTOS_URL`
+points there — and that second option costs almost nothing, which is what
+makes the deadline soft rather than hard. Decide which of those two, and the
+real decision can wait as long as you like.
+
 **Still open: the decision, and moving the existing files.** Unlike the
 boundaries these cannot be converted and committed — users upload them, they
 change, and no build step could capture them. They also cannot live in the
@@ -136,6 +148,7 @@ automates that.
 
 **App developer:** `photos` changed shape, from `string[]` to objects. That
 is breaking, like `boundary_url` was, and it lands when this API deploys.
+Both changes are written up together in `docs/app-api-changes.md`.
 
 ## 4. Profile images — same problem, smaller
 

@@ -548,6 +548,17 @@ MD;
                             'kml_data' => ['type' => 'boolean'],
                             'area' => ['type' => 'array', 'items' => ['$ref' => '#/components/schemas/GeometryEntry']],
                             'points' => ['type' => 'array', 'items' => ['$ref' => '#/components/schemas/GeometryEntry']],
+                            'boundary_url' => [
+                                'type' => 'string',
+                                'nullable' => true,
+                                'description' => 'Where this listing\'s published boundary is served, as '
+                                    .'GeoJSON, or null when it has none. Replaces kml_url, which has '
+                                    .'been removed. First Nations boundaries are a MultiLineString, to '
+                                    .'be drawn as lines rather than filled; Alberta grazing lands are a '
+                                    .'GeometryCollection of polygons. The body is a bare geometry, not a '
+                                    .'Feature. A non-null URL can still 404: few grazing listings have a '
+                                    .'file and nothing records which, so treat a miss as no boundary.',
+                            ],
                         ],
                     ],
                 ],
@@ -828,7 +839,8 @@ MD;
                     .'says whether the landowner published a contact, which is what '
                     .'decides the wording of the request button.',
                 'parameters' => [self::param('id', 'integer', 'Land id.', true)],
-                'responses' => self::ok('Every public column, plus has_public_contact.', [
+                'responses' => self::ok('Every public column, plus has_public_contact, photos and '
+                    .'boundary_url as on /v1/listings/detail.', [
                     'type' => 'object',
                     'properties' => ['item' => ['$ref' => '#/components/schemas/ListingWithGeometry']],
                 ]) + $withNotFound,

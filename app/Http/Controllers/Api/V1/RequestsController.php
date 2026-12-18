@@ -152,7 +152,7 @@ class RequestsController extends Controller
             return ApiResponse::data(['items' => []]);
         }
 
-        $query = $this->requestQuery()
+        $query = $this->withRequester($this->requestQuery())
             ->whereIn('land.land_id', $landIds);
 
         return $this->paginated($request, $query);
@@ -185,8 +185,9 @@ class RequestsController extends Controller
 
         // No listing columns here, unlike the other lists: the caller already
         // knows which listing they asked about.
-        $query = DB::table('requests')
-            ->select(self::REQUEST_COLUMNS)
+        $query = $this->withRequester(
+            DB::table('requests')->select(self::REQUEST_COLUMNS)
+        )
             ->where('requests.land_id', $landId)
             ->groupBy('requests.request_id')
             ->orderByDesc('requests.request_date')
@@ -699,6 +700,7 @@ class RequestsController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'request_id' => ['required', 'integer'],
+            'landowner_comment' => ['nullable', 'string', 'max:65535'],
         ]);
 
         if ($validator->fails()) {
@@ -721,6 +723,27 @@ class RequestsController extends Controller
             return ApiResponse::error('That request can no longer be decided.', 409);
         }
 
+        /*
+         * The landowner's note to the visitor.
+         *
+         * The column has been written by the web application for years and
+         * `request-decided.blade.php` renders it, but this API never saved
+         * it, so every email it sent left that block empty. Writing it here
+         * is what the mail template already expects.
+         *
+         * Only when something was typed: a decision can be changed, and a
+         * second decision made without a comment should not wipe the first
+         * one's. And set on `$booking` as well as in the update, because the
+         * notifier is handed the row as it was read, before this write.
+         */
+        $comment = trim((string) $request->input('landowner_comment', ''));
+        $changes = [];
+
+        if ($comment !== '') {
+            $changes['landowner_comment'] = $comment;
+            $booking->landowner_comment = $comment;
+        }
+
         DB::table('requests')
             ->where('request_id', $booking->request_id)
             ->update([
@@ -729,7 +752,7 @@ class RequestsController extends Controller
                 'decision_by' => $this->userId($request),
                 'is_owner_read' => 1,
                 'is_user_read' => 0,
-            ]);
+            ] + $changes);
 
         $notifier->decided($booking, $this->listingFor($booking), $decision);
 
@@ -794,6 +817,32 @@ class RequestsController extends Controller
     }
 
     /** The shared request-with-listing query, ordered as the old API ordered it. */
+    /**
+     * Add who is asking, for the lists a landowner reads.
+     *
+     * `requestQuery` joins `profile` on `land.owner`, because the requester's
+     * lists want the landowner's phone number. A landowner's list wants the
+     * opposite person, and their name is the column that list is mostly
+     * about — so this joins the profile a second time, on `requester_id`.
+     *
+     * Not folded into `requestQuery` itself: `mine` and `list` are read by
+     * the person who made the request, and telling them their own name back
+     * is a column of noise on every row.
+     */
+    private function withRequester($query)
+    {
+        return $query
+            ->leftJoin('profile as requester_profile', 'requester_profile.user_id', '=', 'requests.requester_id')
+            ->addSelect([
+                // The id as well as the name: a list folded by consecutive
+                // days has to keep two visitors' bookings apart, and names
+                // are not unique.
+                'requests.requester_id',
+                'requester_profile.name as requester_name',
+                'requester_profile.phone as requester_phone',
+            ]);
+    }
+
     private function requestQuery()
     {
         return DB::table('requests')
